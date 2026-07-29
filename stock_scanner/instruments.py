@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import requests
@@ -32,5 +33,9 @@ class InstrumentMaster:
             data = json.loads(CACHE_FILE.read_text())
         else:
             data = requests.get(SCRIP_URL, timeout=60).json()
-            CACHE_FILE.write_text(json.dumps(data))
+            # Atomic write: a crash mid-write must not leave a corrupt cache
+            # that breaks every subsequent load().
+            tmp = CACHE_FILE.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data))
+            os.replace(tmp, CACHE_FILE)
         return cls(data)

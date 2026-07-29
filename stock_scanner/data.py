@@ -1,13 +1,17 @@
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 _COLS = ["timestamp", "open", "high", "low", "close", "volume"]
+# SmartAPI historical candles are IST-based; build the window in IST so the
+# scanner works correctly regardless of the host machine's timezone.
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 def fetch_candles(smart, token: str, exchange: str, interval: str,
                   lookback_days: int) -> pd.DataFrame:
-    to_dt = datetime.now()
+    to_dt = datetime.now(_IST)
     from_dt = to_dt - timedelta(days=lookback_days)
     params = {
         "exchange": exchange,
