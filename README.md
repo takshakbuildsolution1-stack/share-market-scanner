@@ -1,0 +1,47 @@
+# Angel One Live Stock Scanner
+
+Finds stocks where, on **both** the 5-minute and 1-hour timeframes:
+- Price > EMA(50)
+- MACD line > signal line (12/26/9)
+and RSI(14) **crosses above 50** on the 5-min while being **≥ 50** on the 1-hour.
+
+## 1. Get SmartAPI credentials
+1. Log in at https://smartapi.angelbroking.com/ with your Angel One account.
+2. Create an app → note the **API Key**.
+3. Enable **TOTP**: https://smartapi.angelbroking.com/enable-totp — save the
+   base32 **secret** (not just the QR).
+4. Your **client code** and **PIN** are your normal Angel One login.
+
+## 2. Configure
+```
+copy .env.example .env
+```
+Fill in `ANGEL_API_KEY`, `ANGEL_CLIENT_CODE`, `ANGEL_PIN`, `ANGEL_TOTP_SECRET`.
+
+## 3. Install
+```
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+```
+
+## 4. Run
+CLI:
+```
+.venv\Scripts\python -m stock_scanner.cli --universe nifty50
+```
+Dashboard:
+```
+.venv\Scripts\streamlit run stock_scanner/dashboard.py
+```
+
+## Universes
+CSV files in `universes/` (`nifty50`, `custom` included). Add `nifty500.csv`
+or `fno.csv` in the same one-column `symbol` format to scan them.
+
+## Test
+```
+.venv\Scripts\python -m pytest -v
+```
+
+## Disclaimer
+For research/education. Not investment advice. Verify signals before trading.
