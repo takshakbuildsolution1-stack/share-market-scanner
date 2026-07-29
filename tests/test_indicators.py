@@ -1,6 +1,7 @@
 import pandas as pd
 from stock_scanner.indicators import ema
 from stock_scanner.indicators import rsi
+from stock_scanner.indicators import macd
 
 def test_ema_of_constant_series_is_constant():
     s = pd.Series([5.0] * 60)
@@ -23,3 +24,20 @@ def test_rsi_of_falling_series_is_0():
     s = pd.Series(list(range(60, 0, -1)), dtype=float)
     result = rsi(s, period=14)
     assert round(result.iloc[-1], 4) == 0.0
+
+def test_macd_columns_present():
+    s = pd.Series(list(range(1, 61)), dtype=float)
+    df = macd(s)
+    assert list(df.columns) == ["macd", "signal", "hist"]
+
+def test_macd_of_constant_series_is_zero():
+    s = pd.Series([10.0] * 60)
+    df = macd(s)
+    assert round(df["macd"].iloc[-1], 6) == 0.0
+    assert round(df["signal"].iloc[-1], 6) == 0.0
+    assert round(df["hist"].iloc[-1], 6) == 0.0
+
+def test_macd_above_signal_for_rising_series():
+    s = pd.Series(list(range(1, 61)), dtype=float)
+    df = macd(s)
+    assert df["macd"].iloc[-1] > df["signal"].iloc[-1]
