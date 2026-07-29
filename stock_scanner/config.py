@@ -1,3 +1,4 @@
+import csv
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,3 +30,10 @@ class Settings:
             totp_secret=os.environ["ANGEL_TOTP_SECRET"],
             scan_interval_sec=int(os.environ.get("SCAN_INTERVAL_SEC", 300)),
         )
+
+
+def load_universe(name: str) -> list[str]:
+    path = UNIVERSE_DIR / f"{name}.csv"
+    with path.open(newline="") as fh:
+        reader = csv.DictReader(fh)
+        return [row["symbol"].strip().upper() for row in reader if row.get("symbol", "").strip()]

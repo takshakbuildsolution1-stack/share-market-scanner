@@ -1,4 +1,4 @@
-from stock_scanner.config import Settings, INTERVALS
+from stock_scanner.config import Settings, INTERVALS, load_universe
 
 
 def test_intervals_map_to_smartapi_codes():
@@ -15,3 +15,10 @@ def test_settings_from_env(monkeypatch):
     assert s.api_key == "k"
     assert s.client_code == "c"
     assert s.scan_interval_sec == 300  # default 5 min
+
+
+def test_load_universe_reads_symbols():
+    syms = load_universe("nifty50")
+    assert "RELIANCE" in syms
+    assert all(s == s.strip().upper() for s in syms)
+    assert len(syms) >= 45
