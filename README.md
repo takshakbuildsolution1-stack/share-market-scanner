@@ -29,9 +29,9 @@ CLI:
 ```
 .venv\Scripts\python -m stock_scanner.cli --universe nifty50
 ```
-Dashboard:
+Dashboard (local or Streamlit Cloud — main file is `streamlit_app.py`):
 ```
-.venv\Scripts\streamlit run stock_scanner/dashboard.py
+.venv\Scripts\streamlit run streamlit_app.py
 ```
 
 ## Universes
