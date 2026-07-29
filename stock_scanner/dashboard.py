@@ -1,3 +1,13 @@
+# Make this file work whether it is imported as a package submodule OR run
+# directly as a top-level script (how Streamlit Cloud executes the main file).
+# When run directly it has no parent package, so we add the repo root to
+# sys.path and use absolute imports.
+import os as _os
+import sys as _sys
+
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+
+
 def results_to_rows(results) -> list[dict]:
     return [
         {
@@ -11,7 +21,7 @@ def results_to_rows(results) -> list[dict]:
 
 
 def available_universes() -> list[str]:
-    from .config import UNIVERSE_DIR
+    from stock_scanner.config import UNIVERSE_DIR
 
     return sorted(p.stem for p in UNIVERSE_DIR.glob("*.csv"))
 
@@ -23,7 +33,6 @@ def _load_secrets_into_env() -> None:
     Locally there is no secrets.toml, so this is a no-op and the .env file
     (loaded by config) is used instead.
     """
-    import os
     import streamlit as st
 
     keys = ("ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_PIN",
@@ -31,7 +40,7 @@ def _load_secrets_into_env() -> None:
     try:
         for key in keys:
             if key in st.secrets:
-                os.environ[key] = str(st.secrets[key])
+                _os.environ[key] = str(st.secrets[key])
     except Exception:
         pass  # no secrets configured (local run) -> fall back to .env
 
@@ -41,11 +50,11 @@ def run():  # pragma: no cover - Streamlit entrypoint
     import pandas as pd
     import streamlit as st
 
-    from .auth import login
-    from .cli import market_open
-    from .config import Settings, load_universe
-    from .instruments import InstrumentMaster
-    from .scanner import scan
+    from stock_scanner.auth import login
+    from stock_scanner.cli import market_open
+    from stock_scanner.config import Settings, load_universe
+    from stock_scanner.instruments import InstrumentMaster
+    from stock_scanner.scanner import scan
 
     st.set_page_config(page_title="Angel One Scanner", layout="wide")
     st.title("Live Stock Scanner — 5m & 1h")
