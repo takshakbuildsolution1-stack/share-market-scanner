@@ -1,0 +1,1 @@
+I want to build such a indicator on angel one where my ema is 50 or above 5o and RSA cross over touches or cross over 50. MCDA is above my time frame. and this conditions remain same for 1 hr as well for 5 min. I want to find those stocks where it matches my 3 conditions and help me to build this indicator and identify those stocks.
