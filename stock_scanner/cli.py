@@ -1,6 +1,7 @@
 import argparse
 import time
 from datetime import datetime, time as dtime
+from zoneinfo import ZoneInfo
 
 from rich.console import Console
 from rich.live import Live
@@ -12,6 +13,9 @@ from .instruments import InstrumentMaster
 from .scanner import scan
 
 console = Console()
+# NSE hours are IST; evaluate against IST regardless of host timezone so the
+# guard is correct on a UTC cloud server too.
+_IST = ZoneInfo("Asia/Kolkata")
 MARKET_OPEN = dtime(9, 15)
 MARKET_CLOSE = dtime(15, 30)
 
@@ -30,7 +34,9 @@ def build_table(results) -> Table:
 
 
 def market_open(now=None) -> bool:
-    now = now or datetime.now()
+    now = now or datetime.now(_IST)
+    if now.weekday() >= 5:  # Saturday/Sunday
+        return False
     return MARKET_OPEN <= now.time() <= MARKET_CLOSE
 
 

@@ -16,6 +16,26 @@ def available_universes() -> list[str]:
     return sorted(p.stem for p in UNIVERSE_DIR.glob("*.csv"))
 
 
+def _load_secrets_into_env() -> None:
+    """Bridge Streamlit Cloud 'Secrets' into env vars for Settings.from_env().
+
+    On Streamlit Cloud credentials live in st.secrets, not the environment.
+    Locally there is no secrets.toml, so this is a no-op and the .env file
+    (loaded by config) is used instead.
+    """
+    import os
+    import streamlit as st
+
+    keys = ("ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_PIN",
+            "ANGEL_TOTP_SECRET", "SCAN_INTERVAL_SEC")
+    try:
+        for key in keys:
+            if key in st.secrets:
+                os.environ[key] = str(st.secrets[key])
+    except Exception:
+        pass  # no secrets configured (local run) -> fall back to .env
+
+
 def run():  # pragma: no cover - Streamlit entrypoint
     import time
     import pandas as pd
@@ -36,6 +56,7 @@ def run():  # pragma: no cover - Streamlit entrypoint
     interval = st.number_input("Refresh (sec)", min_value=30, value=300, step=30)
 
     if "smart" not in st.session_state:
+        _load_secrets_into_env()
         settings = Settings.from_env()
         st.session_state.smart = login(settings)
         st.session_state.instruments = InstrumentMaster.load()
