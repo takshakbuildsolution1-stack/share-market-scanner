@@ -18,6 +18,8 @@ class ScanResult:
 
 def evaluate(symbol: str, df_5m: pd.DataFrame, df_1h: pd.DataFrame,
              ema_period: int = 50, rsi_level: float = 50) -> ScanResult:
+    if df_5m.empty or df_1h.empty:
+        raise ValueError(f"{symbol}: cannot evaluate empty candle data")
     c5, c1 = df_5m["close"], df_1h["close"]
 
     ema5, ema1 = ema(c5, ema_period), ema(c1, ema_period)
