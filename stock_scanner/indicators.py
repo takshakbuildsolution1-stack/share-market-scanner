@@ -20,3 +20,12 @@ def macd(close: pd.Series, fast: int = 12, slow: int = 26, signal: int = 9) -> p
     signal_line = macd_line.ewm(span=signal, adjust=False).mean()
     hist = macd_line - signal_line
     return pd.DataFrame({"macd": macd_line, "signal": signal_line, "hist": hist})
+
+
+def crossed_above(series: pd.Series, level: float) -> bool:
+    if len(series) < 2:
+        return False
+    prev, curr = series.iloc[-2], series.iloc[-1]
+    if pd.isna(prev) or pd.isna(curr):
+        return False
+    return bool(prev < level and curr >= level)
