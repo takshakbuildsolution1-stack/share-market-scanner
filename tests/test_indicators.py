@@ -1,5 +1,6 @@
 import pandas as pd
 from stock_scanner.indicators import ema
+from stock_scanner.indicators import rsi
 
 def test_ema_of_constant_series_is_constant():
     s = pd.Series([5.0] * 60)
@@ -12,3 +13,13 @@ def test_ema_reacts_to_last_values():
     # EMA of a rising series lags below the latest price
     assert result.iloc[-1] < 60.0
     assert result.iloc[-1] > 50.0
+
+def test_rsi_of_rising_series_is_100():
+    s = pd.Series(list(range(1, 61)), dtype=float)
+    result = rsi(s, period=14)
+    assert round(result.iloc[-1], 4) == 100.0
+
+def test_rsi_of_falling_series_is_0():
+    s = pd.Series(list(range(60, 0, -1)), dtype=float)
+    result = rsi(s, period=14)
+    assert round(result.iloc[-1], 4) == 0.0
