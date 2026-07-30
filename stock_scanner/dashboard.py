@@ -64,20 +64,27 @@ def run():  # pragma: no cover - Streamlit entrypoint
     universe = st.selectbox("Universe", available_universes())
     interval = st.number_input("Refresh (sec)", min_value=30, value=300, step=30)
 
-    if "smart" not in st.session_state:
-        _load_secrets_into_env()
-        settings = Settings.from_env()
-        st.session_state.smart = login(settings)
-        st.session_state.instruments = InstrumentMaster.load()
-
+    # Cheap check FIRST: when the market is closed, show it instantly without
+    # logging in or downloading the 30 MB instrument master.
     if not market_open():
-        st.warning("Market closed (09:15–15:30 IST). Waiting for next session…")
-        time.sleep(interval)
+        st.warning("Market closed (09:15–15:30 IST, Mon–Fri). "
+                   "This page starts scanning automatically when the market opens.")
+        time.sleep(30)
         st.rerun()
         return
 
-    symbols = load_universe(universe)
-    results = scan(symbols, st.session_state.smart, st.session_state.instruments)
+    # Market is open: log in and load instruments once per session.
+    if "smart" not in st.session_state:
+        with st.spinner("Connecting to Angel One and loading instruments…"):
+            _load_secrets_into_env()
+            settings = Settings.from_env()
+            st.session_state.smart = login(settings)
+            st.session_state.instruments = InstrumentMaster.load()
+
+    with st.spinner(f"Scanning {universe}…"):
+        symbols = load_universe(universe)
+        results = scan(symbols, st.session_state.smart,
+                       st.session_state.instruments)
     rows = results_to_rows(results)
     st.caption(f"{len(rows)} match(es) of {len(symbols)} scanned")
     st.dataframe(pd.DataFrame(rows), use_container_width=True)
