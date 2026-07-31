@@ -1,9 +1,10 @@
 import logging
 import time
+from datetime import timedelta
 
 from .config import INTERVALS
 from .data import fetch_candles
-from .strategy import evaluate, ScanResult
+from .strategy import evaluate, ScanResult, evaluate_series
 
 log = logging.getLogger(__name__)
 
@@ -36,3 +37,41 @@ def scan(symbols, smart, resolver, fetcher=fetch_candles,
             log.warning("Error scanning %s: %s", symbol, exc)
             continue
     return results
+
+
+WARMUP_DAYS = 15  # extra history so EMA50/RSI are valid at the window's start
+
+
+def scan_range(symbols, smart, resolver, from_dt, to_dt, config,
+               fetcher=fetch_candles, exchange: str = "NSE",
+               progress_cb=None, sleep=time.sleep) -> list:
+    fetch_from = from_dt - timedelta(days=WARMUP_DAYS)
+    matches: list = []
+    total = len(symbols)
+    for i, symbol in enumerate(symbols, 1):
+        try:
+            token = resolver.resolve(symbol, exchange=exchange)
+            if not token:
+                log.warning("No token for %s, skipping", symbol)
+                continue
+
+            df_5m = fetcher(smart, token, exchange, INTERVALS["5m"],
+                            from_dt=fetch_from, to_dt=to_dt)
+            sleep(REQUEST_PACE_SEC)
+            df_1h = fetcher(smart, token, exchange, INTERVALS["1h"],
+                            from_dt=fetch_from, to_dt=to_dt)
+            sleep(REQUEST_PACE_SEC)
+
+            if len(df_5m) < MIN_CANDLES or len(df_1h) < MIN_CANDLES:
+                log.warning("Too few candles for %s, skipping", symbol)
+                continue
+
+            match = evaluate_series(symbol, df_5m, df_1h, config, report_from=from_dt)
+            if match is not None:
+                matches.append(match)
+        except Exception as exc:  # one bad symbol never kills the run
+            log.warning("Error scanning %s: %s", symbol, exc)
+        finally:
+            if progress_cb is not None:
+                progress_cb(i, total)
+    return matches

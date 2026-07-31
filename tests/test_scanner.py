@@ -57,3 +57,76 @@ def test_scan_survives_fetch_exception():
     results = scan(["TCS"], smart=object(), resolver=Resolver(),
                    fetcher=boom, sleep=lambda s: None)
     assert results == []
+
+
+# ---------------------------------------------------------------------------
+# Task 4: scan_range tests
+# ---------------------------------------------------------------------------
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from stock_scanner.scanner import scan_range
+from stock_scanner.strategy import ConditionConfig
+
+_IST = ZoneInfo("Asia/Kolkata")
+
+
+def _ts_good_frame(n=60):
+    idx = pd.date_range("2026-07-01 09:15", periods=n, freq="5min")
+    closes = [float(i) for i in range(1, n + 1)]
+    return pd.DataFrame({
+        "timestamp": idx.astype(str), "close": closes,
+        "open": closes, "high": closes, "low": closes, "volume": [1] * n,
+    })
+
+
+def make_range_fetcher(frame):
+    calls = []
+
+    def fetcher(smart, token, exchange, interval, lookback_days=10, *, from_dt=None, to_dt=None):
+        calls.append((token, interval, from_dt, to_dt))
+        return frame
+
+    fetcher.calls = calls
+    return fetcher
+
+
+def _window():
+    return (datetime(2026, 7, 1, tzinfo=_IST), datetime(2026, 7, 8, tzinfo=_IST))
+
+
+def test_scan_range_skips_unresolved_symbol():
+    frm, to = _window()
+    results = scan_range(["BADSYM"], smart=object(), resolver=Resolver(),
+                         from_dt=frm, to_dt=to, config=ConditionConfig(),
+                         fetcher=make_range_fetcher(_ts_good_frame()),
+                         sleep=lambda s: None)
+    assert results == []
+
+
+def test_scan_range_reports_progress_for_every_symbol():
+    seen = []
+    scan_range(["TCS", "INFY"], smart=object(), resolver=Resolver(),
+               from_dt=_window()[0], to_dt=_window()[1], config=ConditionConfig(),
+               fetcher=make_range_fetcher(_ts_good_frame()),
+               progress_cb=lambda i, total: seen.append((i, total)),
+               sleep=lambda s: None)
+    assert seen == [(1, 2), (2, 2)]
+
+
+def test_scan_range_survives_fetch_exception():
+    def boom(*a, **k):
+        raise RuntimeError("api down")
+    results = scan_range(["TCS"], smart=object(), resolver=Resolver(),
+                         from_dt=_window()[0], to_dt=_window()[1],
+                         config=ConditionConfig(), fetcher=boom, sleep=lambda s: None)
+    assert results == []
+
+
+def test_scan_range_fetches_with_warmup_before_from_dt():
+    fetcher = make_range_fetcher(_ts_good_frame())
+    frm, to = _window()
+    scan_range(["TCS"], smart=object(), resolver=Resolver(),
+               from_dt=frm, to_dt=to, config=ConditionConfig(),
+               fetcher=fetcher, sleep=lambda s: None)
+    fetched_from = fetcher.calls[0][2]
+    assert fetched_from < frm
