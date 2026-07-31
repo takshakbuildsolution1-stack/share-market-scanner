@@ -1,5 +1,10 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import pandas as pd
 from stock_scanner.data import fetch_candles
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 class FakeSmart:
@@ -32,3 +37,21 @@ def test_fetch_candles_empty_returns_empty_df():
     df = fetch_candles(smart, token="1", exchange="NSE",
                        interval="ONE_HOUR", lookback_days=5)
     assert df.empty
+
+
+def test_fetch_candles_uses_explicit_window():
+    smart = FakeSmart({"status": True, "data": []})
+    frm = datetime(2026, 7, 1, 9, 15, tzinfo=_IST)
+    to = datetime(2026, 7, 8, 15, 30, tzinfo=_IST)
+    fetch_candles(smart, token="1", exchange="NSE",
+                  interval="FIVE_MINUTE", from_dt=frm, to_dt=to)
+    assert smart.last_params["fromdate"] == "2026-07-01 09:15"
+    assert smart.last_params["todate"] == "2026-07-08 15:30"
+
+
+def test_fetch_candles_falls_back_to_lookback_when_no_window():
+    smart = FakeSmart({"status": True, "data": []})
+    fetch_candles(smart, token="1", exchange="NSE",
+                  interval="ONE_HOUR", lookback_days=5)
+    assert smart.last_params["fromdate"]
+    assert smart.last_params["todate"]

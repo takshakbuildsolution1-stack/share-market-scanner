@@ -10,9 +10,12 @@ _IST = ZoneInfo("Asia/Kolkata")
 
 
 def fetch_candles(smart, token: str, exchange: str, interval: str,
-                  lookback_days: int) -> pd.DataFrame:
-    to_dt = datetime.now(_IST)
-    from_dt = to_dt - timedelta(days=lookback_days)
+                  lookback_days: int = 10, *, from_dt=None, to_dt=None) -> pd.DataFrame:
+    # Explicit window wins; otherwise derive a now-based window from lookback_days.
+    # The now-based path keeps the live scanner (scan()) working unchanged.
+    if from_dt is None or to_dt is None:
+        to_dt = datetime.now(_IST)
+        from_dt = to_dt - timedelta(days=lookback_days)
     params = {
         "exchange": exchange,
         "symboltoken": token,
