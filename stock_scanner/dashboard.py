@@ -89,44 +89,126 @@ def run():  # pragma: no cover - Streamlit entrypoint
     from stock_scanner.auth import login
     from stock_scanner.cli import market_open
     from stock_scanner.config import Settings, load_universe
+    from stock_scanner.data import make_cached_fetcher
     from stock_scanner.instruments import InstrumentMaster
-    from stock_scanner.scanner import scan
+    from stock_scanner.scanner import scan, scan_range
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
 
+    IST = ZoneInfo("Asia/Kolkata")
     st.set_page_config(page_title="Angel One Scanner", layout="wide")
-    st.title("Live Stock Scanner — 5m & 1h")
+    st.title("Stock Scanner — Live & Historical")
 
-    # Only offer universes that actually exist as CSVs, so a selection can
-    # never crash load_universe with FileNotFoundError.
-    universe = st.selectbox("Universe", available_universes())
-    interval = st.number_input("Refresh (sec)", min_value=30, value=300, step=30)
+    # ---- Sidebar: universe, company picker, conditions (shared by both tabs)
+    universe = st.sidebar.selectbox("Universe", available_universes())
+    all_symbols = load_universe(universe)
+    picked = st.sidebar.multiselect(
+        "Companies (type to search)", all_symbols, default=all_symbols,
+        help="Defaults to every company in the universe. Remove any you don't want.")
 
-    # Cheap check FIRST: when the market is closed, show it instantly without
-    # logging in or downloading the 30 MB instrument master.
-    if not market_open():
-        st.warning("Market closed (09:15–15:30 IST, Mon–Fri). "
-                   "This page starts scanning automatically when the market opens.")
-        time.sleep(30)
-        st.rerun()
-        return
+    with st.sidebar.expander("Conditions", expanded=False):
+        rsi_level = st.number_input("RSI level", min_value=1, max_value=99, value=50)
+        ema_period = st.number_input("EMA period", min_value=2, max_value=200, value=50)
+        labels = {
+            "5m_price": "5m price > EMA", "5m_rsi": "5m RSI cross",
+            "5m_macd": "5m MACD > signal", "1h_price": "1h price > EMA",
+            "1h_rsi": "1h RSI ≥ level", "1h_macd": "1h MACD > signal",
+        }
+        enabled_map = {k: st.checkbox(labels[k], value=True, key=f"cond_{k}")
+                       for k in ALL_CONDITIONS}
+        n_enabled = sum(enabled_map.values()) or 1
+        min_conditions = st.slider("Match if at least N conditions pass",
+                                   1, n_enabled, n_enabled)
 
-    # Market is open: log in and load instruments once per session.
-    if "smart" not in st.session_state:
-        with st.spinner("Connecting to Angel One and loading instruments…"):
-            _load_secrets_into_env()
-            settings = Settings.from_env()
-            st.session_state.smart = login(settings)
-            st.session_state.instruments = InstrumentMaster.load()
+    config = build_condition_config(rsi_level, ema_period, enabled_map, min_conditions)
 
-    with st.spinner(f"Scanning {universe}…"):
-        symbols = load_universe(universe)
-        results = scan(symbols, st.session_state.smart,
-                       st.session_state.instruments)
-    rows = results_to_rows(results)
-    st.caption(f"{len(rows)} match(es) of {len(symbols)} scanned")
-    st.dataframe(pd.DataFrame(rows), use_container_width=True)
+    def ensure_session():
+        if "smart" not in st.session_state:
+            with st.spinner("Connecting to Angel One and loading instruments…"):
+                _load_secrets_into_env()
+                settings = Settings.from_env()
+                st.session_state.smart = login(settings)
+                st.session_state.instruments = InstrumentMaster.load()
 
-    time.sleep(interval)
-    st.rerun()
+    live_tab, hist_tab = st.tabs(["Live", "Historical"])
+
+    # ---- Live tab -----------------------------------------------------------
+    with live_tab:
+        if not market_open():
+            st.info("Market is closed (09:15–15:30 IST, Mon–Fri). "
+                    "Use the **Historical** tab to analyse past data any time.")
+        else:
+            auto = st.checkbox("Auto-refresh while market is open", value=False)
+            interval = st.number_input("Refresh (sec)", min_value=30, value=300, step=30)
+            if auto or st.button("Scan now (live)"):
+                ensure_session()
+                with st.spinner(f"Scanning {universe}…"):
+                    results = scan(picked, st.session_state.smart,
+                                   st.session_state.instruments)
+                rows = results_to_rows(results)
+                st.caption(f"{len(rows)} match(es) of {len(picked)} scanned")
+                st.dataframe(pd.DataFrame(rows), use_container_width=True)
+                if auto:
+                    time.sleep(interval)
+                    st.rerun()
+
+    # ---- Historical tab -----------------------------------------------------
+    with hist_tab:
+        today = datetime.now(IST).date()
+        col1, col2 = st.columns(2)
+        from_d = col1.date_input("From", value=today - timedelta(days=7))
+        to_d = col2.date_input("To", value=today)
+        quick = st.radio("Quick range", ["Custom", "Last 1 week", "Last 1 month"],
+                         horizontal=True, index=0)
+        if quick == "Last 1 week":
+            from_d, to_d = today - timedelta(days=7), today
+        elif quick == "Last 1 month":
+            from_d, to_d = today - timedelta(days=30), today
+
+        from_d, to_d = clamp_range(from_d, to_d, max_days=31)
+
+        if st.button("Scan history", type="primary"):
+            if not picked:
+                st.warning("Pick at least one company in the sidebar.")
+            else:
+                ensure_session()
+                from_dt = datetime.combine(from_d, datetime.min.time(), tzinfo=IST)
+                to_dt = datetime.combine(to_d, datetime.max.time(), tzinfo=IST)
+                cache = st.session_state.setdefault("candle_cache", {})
+                fetcher = make_cached_fetcher(cache)
+                bar = st.progress(0.0, text="Starting…")
+
+                def progress(i, total):
+                    bar.progress(i / total, text=f"Scanning {i}/{total}…")
+
+                matches = scan_range(
+                    picked, st.session_state.smart, st.session_state.instruments,
+                    from_dt=from_dt, to_dt=to_dt, config=config,
+                    fetcher=fetcher, progress_cb=progress)
+                bar.empty()
+                st.session_state.hist_matches = matches
+                st.session_state.hist_summary = (
+                    f"{len(matches)} share(s) matched of {len(picked)} scanned · "
+                    f"{from_d:%d %b}–{to_d:%d %b} · "
+                    f"RSI≥{rsi_level}, EMA{ema_period}, "
+                    f"{min_conditions}/{n_enabled}")
+
+        if st.session_state.get("hist_matches") is not None:
+            matches = st.session_state.hist_matches
+            st.caption(st.session_state.get("hist_summary", ""))
+            if not matches:
+                st.info("No shares met these conditions in this window — "
+                        "try widening the range or lowering the N-of conditions.")
+            else:
+                rows = range_matches_to_rows(matches)
+                df = pd.DataFrame(rows)
+                st.dataframe(df, use_container_width=True)
+                st.download_button("Download CSV", df.to_csv(index=False),
+                                   file_name="scanner_matches.csv", mime="text/csv")
+                sym = st.selectbox("Inspect a share's matching times",
+                                   [m.symbol for m in matches])
+                chosen = next(m for m in matches if m.symbol == sym)
+                st.write([t.strftime("%d %b %H:%M") for t in chosen.timestamps])
 
 
 if __name__ == "__main__":
