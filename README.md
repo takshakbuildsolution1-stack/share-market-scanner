@@ -38,6 +38,13 @@ Dashboard (local or Streamlit Cloud — main file is `streamlit_app.py`):
 CSV files in `universes/` (`nifty50`, `custom` included). Add `nifty500.csv`
 or `fno.csv` in the same one-column `symbol` format to scan them.
 
+## Historical scan
+The dashboard works 24×7. Open the **Historical** tab, pick a date range
+(up to 1 month), choose companies and conditions in the sidebar, and click
+**Scan history** to list every share that met the conditions in that window,
+with the times it matched. Results can be downloaded as CSV. The **Live** tab
+keeps the original auto-refreshing scan for market hours.
+
 ## Test
 ```
 .venv\Scripts\python -m pytest -v
