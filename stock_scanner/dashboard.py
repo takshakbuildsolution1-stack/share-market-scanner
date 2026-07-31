@@ -4,8 +4,11 @@
 # sys.path and use absolute imports.
 import os as _os
 import sys as _sys
+from datetime import timedelta
 
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+
+from stock_scanner.strategy import ConditionConfig, ALL_CONDITIONS
 
 
 def results_to_rows(results) -> list[dict]:
@@ -24,6 +27,39 @@ def available_universes() -> list[str]:
     from stock_scanner.config import UNIVERSE_DIR
 
     return sorted(p.stem for p in UNIVERSE_DIR.glob("*.csv"))
+
+
+def clamp_range(from_dt, to_dt, max_days: int = 31):
+    """Cap the requested window to max_days, anchored on to_dt."""
+    if (to_dt - from_dt).days > max_days:
+        from_dt = to_dt - timedelta(days=max_days)
+    return from_dt, to_dt
+
+
+def build_condition_config(rsi_level, ema_period, enabled_map, min_conditions):
+    enabled = frozenset(k for k in ALL_CONDITIONS if enabled_map.get(k))
+    return ConditionConfig(
+        rsi_level=float(rsi_level),
+        ema_period=int(ema_period),
+        enabled=enabled,
+        min_conditions=min_conditions,
+    )
+
+
+def range_matches_to_rows(matches) -> list[dict]:
+    return [
+        {
+            "Symbol": m.symbol,
+            "First matched": m.first.strftime("%d %b %H:%M"),
+            "Last matched": m.last.strftime("%d %b %H:%M"),
+            "# hits": m.hit_count,
+            "Conditions": f"{m.conditions_passed}/{m.enabled_count}",
+            "Price": round(m.price, 2),
+            "RSI 5m": round(m.rsi_5m, 1),
+            "RSI 1h": round(m.rsi_1h, 1),
+        }
+        for m in matches
+    ]
 
 
 def _load_secrets_into_env() -> None:
