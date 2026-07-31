@@ -45,3 +45,105 @@ def evaluate(symbol: str, df_5m: pd.DataFrame, df_1h: pd.DataFrame,
         rsi_1h=float(rsi1.iloc[-1]),
         reasons=reasons,
     )
+
+
+# ---------------------------------------------------------------------------
+# Task 3: ConditionConfig + evaluate_series (per-candle range eval)
+# ---------------------------------------------------------------------------
+
+ALL_CONDITIONS = ("5m_price", "5m_rsi", "5m_macd", "1h_price", "1h_rsi", "1h_macd")
+
+
+@dataclass(frozen=True)
+class ConditionConfig:
+    rsi_level: float = 50.0
+    ema_period: int = 50
+    enabled: frozenset = field(default_factory=lambda: frozenset(ALL_CONDITIONS))
+    min_conditions: int | None = None  # None => all enabled must pass
+
+
+@dataclass
+class RangeMatch:
+    symbol: str
+    timestamps: list
+    hit_count: int
+    first: object
+    last: object
+    conditions_passed: int
+    enabled_count: int
+    price: float
+    rsi_5m: float
+    rsi_1h: float
+
+
+def _naive_ist_index(timestamps: pd.Series) -> pd.DatetimeIndex:
+    """Parse candle timestamps to a tz-naive IST DatetimeIndex so 5m and 1h
+    series (and report_from) compare cleanly regardless of tz formatting."""
+    ts = pd.to_datetime(timestamps)
+    try:  # tz-aware -> convert to IST wall clock, then drop tz
+        ts = ts.dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
+    except TypeError:  # already tz-naive
+        pass
+    return pd.DatetimeIndex(ts)
+
+
+def evaluate_series(symbol: str, df_5m: pd.DataFrame, df_1h: pd.DataFrame,
+                    config: ConditionConfig, report_from=None):
+    if df_5m.empty or df_1h.empty:
+        return None
+
+    i5 = _naive_ist_index(df_5m["timestamp"])
+    i1 = _naive_ist_index(df_1h["timestamp"])
+    c5 = pd.Series(pd.to_numeric(df_5m["close"]).values, index=i5)
+    c1 = pd.Series(pd.to_numeric(df_1h["close"]).values, index=i1)
+
+    ema5, ema1 = ema(c5, config.ema_period), ema(c1, config.ema_period)
+    rsi5, rsi1 = rsi(c5), rsi(c1)
+    macd5, macd1 = macd(c5), macd(c1)
+
+    cond5 = {
+        "5m_price": c5 > ema5,
+        "5m_rsi": (rsi5.shift(1) < config.rsi_level) & (rsi5 >= config.rsi_level),
+        "5m_macd": macd5["macd"] > macd5["signal"],
+    }
+    cond1 = {
+        "1h_price": c1 > ema1,
+        "1h_rsi": rsi1 >= config.rsi_level,
+        "1h_macd": macd1["macd"] > macd1["signal"],
+    }
+    # Align each 1h condition onto the 5m timeline: the most recent completed
+    # 1h candle's state applies to every 5m candle until the next 1h candle.
+    aligned1 = {k: v.reindex(i5, method="ffill") for k, v in cond1.items()}
+    rsi1_aligned = rsi1.reindex(i5, method="ffill")
+
+    all_conds = {**cond5, **aligned1}
+    enabled = [k for k in ALL_CONDITIONS if k in config.enabled]
+    mat = pd.DataFrame({k: all_conds[k].fillna(False).astype(bool) for k in enabled},
+                       index=i5)
+
+    passed = mat.sum(axis=1)
+    threshold = config.min_conditions if config.min_conditions is not None else len(enabled)
+    matched = passed >= threshold
+    if report_from is not None:
+        rf = pd.Timestamp(report_from)
+        if rf.tzinfo is not None:
+            rf = rf.tz_convert("Asia/Kolkata").tz_localize(None)
+        matched = matched & (i5 >= rf)
+
+    if not bool(matched.any()):
+        return None
+
+    hits = list(i5[matched])
+    last = hits[-1]
+    return RangeMatch(
+        symbol=symbol,
+        timestamps=hits,
+        hit_count=len(hits),
+        first=hits[0],
+        last=last,
+        conditions_passed=int(passed.loc[last]),
+        enabled_count=len(enabled),
+        price=float(c5.loc[last]),
+        rsi_5m=float(rsi5.loc[last]),
+        rsi_1h=float(rsi1_aligned.loc[last]),
+    )

@@ -85,3 +85,79 @@ def test_reasons_match_real_indicators_end_to_end():
     assert res.reasons["1h_rsi_ge_50"] == bool(rsi(closes1).iloc[-1] >= 50)
     assert res.reasons["1h_macd_above_signal"] == bool(m1["macd"].iloc[-1] > m1["signal"].iloc[-1])
     assert res.matched == all(res.reasons.values())
+
+
+# ---------------------------------------------------------------------------
+# Task 3: ConditionConfig + evaluate_series
+# ---------------------------------------------------------------------------
+from stock_scanner.strategy import (
+    ConditionConfig, RangeMatch, evaluate_series, ALL_CONDITIONS,
+)
+
+
+def _ts_frame(n, close, start="2026-07-01 09:15"):
+    idx = pd.date_range(start, periods=n, freq="5min")
+    return pd.DataFrame({
+        "timestamp": idx.astype(str),
+        "close": [float(close)] * n,
+        "open": [float(close)] * n, "high": [float(close)] * n,
+        "low": [float(close)] * n, "volume": [1] * n,
+    })
+
+
+def _patch_series_all_pass(monkeypatch):
+    # Index-preserving mocks so the datetime alignment in evaluate_series works.
+    monkeypatch.setattr(strategy, "ema", lambda c, p: pd.Series(50.0, index=c.index))
+    # rsi goes 40 -> 60 so the "crossed above 50" event is True after the first row.
+    monkeypatch.setattr(
+        strategy, "rsi",
+        lambda c, period=14: pd.Series([40.0] + [60.0] * (len(c) - 1), index=c.index))
+    monkeypatch.setattr(
+        strategy, "macd",
+        lambda c, **k: pd.DataFrame({"macd": 1.0, "signal": 0.0, "hist": 1.0},
+                                    index=c.index))
+
+
+def test_evaluate_series_returns_none_on_empty():
+    cfg = ConditionConfig()
+    assert evaluate_series("TCS", pd.DataFrame({"timestamp": [], "close": []}),
+                           _ts_frame(60, 100), cfg) is None
+
+
+def test_evaluate_series_flags_matching_candles(monkeypatch):
+    _patch_series_all_pass(monkeypatch)
+    cfg = ConditionConfig()
+    m = evaluate_series("TCS", _ts_frame(60, 100), _ts_frame(60, 100), cfg)
+    assert isinstance(m, RangeMatch)
+    assert m.symbol == "TCS"
+    assert m.enabled_count == 6
+    assert m.hit_count >= 1
+    assert m.conditions_passed == 6
+    assert m.first <= m.last
+
+
+def test_evaluate_series_respects_min_conditions(monkeypatch):
+    _patch_series_all_pass(monkeypatch)
+    # Break both price conditions (ema above close) so only 4 of 6 pass:
+    # 5m_price=False, 1h_price=False; 5m_rsi/5m_macd/1h_rsi/1h_macd all True.
+    monkeypatch.setattr(strategy, "ema", lambda c, p: pd.Series(150.0, index=c.index))
+    strict = ConditionConfig()                       # needs all 6
+    lenient = ConditionConfig(min_conditions=4)      # 4 of 6 is enough
+    assert evaluate_series("TCS", _ts_frame(60, 100), _ts_frame(60, 100), strict) is None
+    assert evaluate_series("TCS", _ts_frame(60, 100), _ts_frame(60, 100), lenient) is not None
+
+
+def test_evaluate_series_disabled_condition_not_counted(monkeypatch):
+    _patch_series_all_pass(monkeypatch)
+    cfg = ConditionConfig(enabled=frozenset(ALL_CONDITIONS) - {"5m_macd"})
+    m = evaluate_series("TCS", _ts_frame(60, 100), _ts_frame(60, 100), cfg)
+    assert m.enabled_count == 5
+
+
+def test_evaluate_series_report_from_filters_earlier_hits(monkeypatch):
+    _patch_series_all_pass(monkeypatch)
+    cfg = ConditionConfig()
+    frame = _ts_frame(60, 100)
+    cutoff = pd.to_datetime(frame["timestamp"]).iloc[50]
+    m = evaluate_series("TCS", frame, frame, cfg, report_from=cutoff)
+    assert m is None or m.first >= cutoff
