@@ -55,3 +55,25 @@ def test_fetch_candles_falls_back_to_lookback_when_no_window():
                   interval="ONE_HOUR", lookback_days=5)
     assert smart.last_params["fromdate"]
     assert smart.last_params["todate"]
+
+
+from stock_scanner.data import make_cached_fetcher
+
+
+def test_cached_fetcher_fetches_once_per_key():
+    calls = []
+
+    def base(smart, token, exchange, interval, lookback_days=10, *, from_dt=None, to_dt=None):
+        calls.append((token, interval, from_dt, to_dt))
+        return pd.DataFrame({"close": [1.0]})
+
+    cache = {}
+    fetcher = make_cached_fetcher(cache, base_fetcher=base)
+    frm = datetime(2026, 7, 1, tzinfo=_IST)
+    to = datetime(2026, 7, 8, tzinfo=_IST)
+
+    fetcher(object(), "TOK", "NSE", "FIVE_MINUTE", from_dt=frm, to_dt=to)
+    fetcher(object(), "TOK", "NSE", "FIVE_MINUTE", from_dt=frm, to_dt=to)  # same key
+    fetcher(object(), "TOK", "NSE", "ONE_HOUR", from_dt=frm, to_dt=to)     # new key
+
+    assert len(calls) == 2  # second identical call served from cache

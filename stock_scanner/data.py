@@ -30,3 +30,21 @@ def fetch_candles(smart, token: str, exchange: str, interval: str,
         for col in ["open", "high", "low", "close", "volume"]:
             df[col] = pd.to_numeric(df[col])
     return df
+
+
+def make_cached_fetcher(cache: dict, base_fetcher=fetch_candles):
+    """Wrap a fetcher so identical (token, interval, window) calls are served
+    from `cache`. `cache` is caller-owned (e.g. Streamlit session_state) so it
+    lives exactly as long as the caller wants."""
+    def fetcher(smart, token, exchange, interval, lookback_days=10,
+                *, from_dt=None, to_dt=None):
+        key = (
+            token, interval,
+            from_dt.isoformat() if from_dt is not None else None,
+            to_dt.isoformat() if to_dt is not None else None,
+        )
+        if key not in cache:
+            cache[key] = base_fetcher(smart, token, exchange, interval,
+                                      lookback_days, from_dt=from_dt, to_dt=to_dt)
+        return cache[key]
+    return fetcher
