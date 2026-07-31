@@ -1,3 +1,6 @@
+# Lazy annotations so `str | None` return hints don't require Python 3.10+.
+from __future__ import annotations
+
 import json
 import os
 from pathlib import Path

@@ -1,3 +1,8 @@
+# Keep annotations lazy (strings) so newer union syntax like `int | None` never
+# gets evaluated at runtime — this module is imported at Streamlit app startup
+# and must load on older Python versions (e.g. 3.9) too.
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 
 import pandas as pd
