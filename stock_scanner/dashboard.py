@@ -126,6 +126,22 @@ def run():  # pragma: no cover - Streamlit entrypoint
         if "smart" not in st.session_state:
             with st.spinner("Connecting to Angel One and loading instruments…"):
                 _load_secrets_into_env()
+                required = ["ANGEL_API_KEY", "ANGEL_CLIENT_CODE",
+                            "ANGEL_PIN", "ANGEL_TOTP_SECRET"]
+                missing = [k for k in required if not _os.environ.get(k)]
+                if missing:
+                    st.error(
+                        "**Angel One credentials are not configured.**\n\n"
+                        "On Streamlit Cloud, open **Manage app → Settings → "
+                        "Secrets** and add (with your real values):\n\n"
+                        "```toml\n"
+                        'ANGEL_API_KEY = "..."\n'
+                        'ANGEL_CLIENT_CODE = "..."\n'
+                        'ANGEL_PIN = "..."\n'
+                        'ANGEL_TOTP_SECRET = "..."\n'
+                        "```\n"
+                        f"Missing: {', '.join(missing)}")
+                    st.stop()
                 settings = Settings.from_env()
                 st.session_state.smart = login(settings)
                 st.session_state.instruments = InstrumentMaster.load()
