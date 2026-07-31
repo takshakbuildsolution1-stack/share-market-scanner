@@ -39,20 +39,30 @@ def scan(symbols, smart, resolver, fetcher=fetch_candles,
     return results
 
 
-WARMUP_DAYS = 15  # extra history so EMA50/RSI are valid at the window's start
+# Warm-up in calendar days. ~20 days ≈ 13 trading days ≈ 90+ hourly candles,
+# comfortably above MIN_CANDLES even across long weekends/holidays.
+WARMUP_DAYS = 20
 
 
 def scan_range(symbols, smart, resolver, from_dt, to_dt, config,
                fetcher=fetch_candles, exchange: str = "NSE",
-               progress_cb=None, sleep=time.sleep) -> list:
+               progress_cb=None, sleep=time.sleep, stats=None) -> list:
+    """Scan `symbols` over [from_dt, to_dt] and return the RangeMatches found.
+
+    If `stats` (a dict) is provided, it is populated with counts:
+    ``scanned``, ``matched``, ``skipped`` (unresolved or too-few candles) and
+    ``errored`` — so the caller can report e.g. "N skipped".
+    """
     fetch_from = from_dt - timedelta(days=WARMUP_DAYS)
     matches: list = []
+    skipped = errored = 0
     total = len(symbols)
     for i, symbol in enumerate(symbols, 1):
         try:
             token = resolver.resolve(symbol, exchange=exchange)
             if not token:
                 log.warning("No token for %s, skipping", symbol)
+                skipped += 1
                 continue
 
             df_5m = fetcher(smart, token, exchange, INTERVALS["5m"],
@@ -64,6 +74,7 @@ def scan_range(symbols, smart, resolver, from_dt, to_dt, config,
 
             if len(df_5m) < MIN_CANDLES or len(df_1h) < MIN_CANDLES:
                 log.warning("Too few candles for %s, skipping", symbol)
+                skipped += 1
                 continue
 
             match = evaluate_series(symbol, df_5m, df_1h, config, report_from=from_dt)
@@ -71,7 +82,11 @@ def scan_range(symbols, smart, resolver, from_dt, to_dt, config,
                 matches.append(match)
         except Exception as exc:  # one bad symbol never kills the run
             log.warning("Error scanning %s: %s", symbol, exc)
+            errored += 1
         finally:
             if progress_cb is not None:
                 progress_cb(i, total)
+    if stats is not None:
+        stats.update(scanned=total, matched=len(matches),
+                     skipped=skipped, errored=errored)
     return matches

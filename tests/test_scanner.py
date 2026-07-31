@@ -130,3 +130,15 @@ def test_scan_range_fetches_with_warmup_before_from_dt():
                fetcher=fetcher, sleep=lambda s: None)
     fetched_from = fetcher.calls[0][2]
     assert fetched_from < frm
+
+
+def test_scan_range_populates_stats():
+    stats = {}
+    frm, to = _window()
+    scan_range(["TCS", "BADSYM"], smart=object(), resolver=Resolver(),
+               from_dt=frm, to_dt=to, config=ConditionConfig(),
+               fetcher=make_range_fetcher(_ts_good_frame()),
+               sleep=lambda s: None, stats=stats)
+    assert stats["scanned"] == 2
+    assert stats["skipped"] == 1  # BADSYM had no token
+    assert stats["errored"] == 0

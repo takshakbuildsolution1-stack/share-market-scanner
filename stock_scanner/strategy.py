@@ -96,6 +96,11 @@ def evaluate_series(symbol: str, df_5m: pd.DataFrame, df_1h: pd.DataFrame,
     i1 = _naive_ist_index(df_1h["timestamp"])
     c5 = pd.Series(pd.to_numeric(df_5m["close"]).values, index=i5)
     c1 = pd.Series(pd.to_numeric(df_1h["close"]).values, index=i1)
+    # Angel occasionally returns duplicate candle rows; keep the last of each
+    # timestamp so later `.loc[timestamp]` lookups return a scalar, not a Series.
+    c5 = c5[~c5.index.duplicated(keep="last")]
+    c1 = c1[~c1.index.duplicated(keep="last")]
+    i5, i1 = c5.index, c1.index
 
     ema5, ema1 = ema(c5, config.ema_period), ema(c1, config.ema_period)
     rsi5, rsi1 = rsi(c5), rsi(c1)
@@ -111,10 +116,11 @@ def evaluate_series(symbol: str, df_5m: pd.DataFrame, df_1h: pd.DataFrame,
         "1h_rsi": rsi1 >= config.rsi_level,
         "1h_macd": macd1["macd"] > macd1["signal"],
     }
-    # Align each 1h condition onto the 5m timeline: the most recent completed
-    # 1h candle's state applies to every 5m candle until the next 1h candle.
-    aligned1 = {k: v.reindex(i5, method="ffill") for k, v in cond1.items()}
-    rsi1_aligned = rsi1.reindex(i5, method="ffill")
+    # A 5m candle may only see the most recent FULLY CLOSED 1h bar. Angel labels
+    # a 1h bar by its OPEN time, so shift the 1h series by one bar before
+    # forward-filling onto the 5m timeline — this removes look-ahead bias.
+    aligned1 = {k: v.shift(1).reindex(i5, method="ffill") for k, v in cond1.items()}
+    rsi1_aligned = rsi1.shift(1).reindex(i5, method="ffill")
 
     all_conds = {**cond5, **aligned1}
     enabled = [k for k in ALL_CONDITIONS if k in config.enabled]

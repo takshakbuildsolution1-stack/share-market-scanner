@@ -95,8 +95,8 @@ from stock_scanner.strategy import (
 )
 
 
-def _ts_frame(n, close, start="2026-07-01 09:15"):
-    idx = pd.date_range(start, periods=n, freq="5min")
+def _ts_frame(n, close, start="2026-07-01 09:15", freq="5min"):
+    idx = pd.date_range(start, periods=n, freq=freq)
     return pd.DataFrame({
         "timestamp": idx.astype(str),
         "close": [float(close)] * n,
@@ -105,13 +105,22 @@ def _ts_frame(n, close, start="2026-07-01 09:15"):
     })
 
 
+# A realistic 1h frame that starts well before the 5m frame and spans it, so
+# the shifted+ffilled 1h conditions have a fully-closed prior bar to align to.
+def _ts_1h_frame():
+    return _ts_frame(30, 100, start="2026-07-01 07:00", freq="1h")
+
+
 def _patch_series_all_pass(monkeypatch):
     # Index-preserving mocks so the datetime alignment in evaluate_series works.
     monkeypatch.setattr(strategy, "ema", lambda c, p: pd.Series(50.0, index=c.index))
-    # rsi goes 40 -> 60 so the "crossed above 50" event is True after the first row.
+    # 5m series (len 60) gets a 40->60 RSI cross so "crossed above 50" fires at
+    # row 1. The 1h series (any other length) stays at 60 so, once shifted to the
+    # previous closed bar, "1h RSI >= 50" still holds at that same 5m candle.
     monkeypatch.setattr(
         strategy, "rsi",
-        lambda c, period=14: pd.Series([40.0] + [60.0] * (len(c) - 1), index=c.index))
+        lambda c, period=14: (pd.Series([40.0] + [60.0] * (len(c) - 1), index=c.index)
+                              if len(c) == 60 else pd.Series(60.0, index=c.index)))
     monkeypatch.setattr(
         strategy, "macd",
         lambda c, **k: pd.DataFrame({"macd": 1.0, "signal": 0.0, "hist": 1.0},
@@ -127,7 +136,7 @@ def test_evaluate_series_returns_none_on_empty():
 def test_evaluate_series_flags_matching_candles(monkeypatch):
     _patch_series_all_pass(monkeypatch)
     cfg = ConditionConfig()
-    m = evaluate_series("TCS", _ts_frame(60, 100), _ts_frame(60, 100), cfg)
+    m = evaluate_series("TCS", _ts_frame(60, 100), _ts_1h_frame(), cfg)
     assert isinstance(m, RangeMatch)
     assert m.symbol == "TCS"
     assert m.enabled_count == 6
@@ -143,14 +152,14 @@ def test_evaluate_series_respects_min_conditions(monkeypatch):
     monkeypatch.setattr(strategy, "ema", lambda c, p: pd.Series(150.0, index=c.index))
     strict = ConditionConfig()                       # needs all 6
     lenient = ConditionConfig(min_conditions=4)      # 4 of 6 is enough
-    assert evaluate_series("TCS", _ts_frame(60, 100), _ts_frame(60, 100), strict) is None
-    assert evaluate_series("TCS", _ts_frame(60, 100), _ts_frame(60, 100), lenient) is not None
+    assert evaluate_series("TCS", _ts_frame(60, 100), _ts_1h_frame(), strict) is None
+    assert evaluate_series("TCS", _ts_frame(60, 100), _ts_1h_frame(), lenient) is not None
 
 
 def test_evaluate_series_disabled_condition_not_counted(monkeypatch):
     _patch_series_all_pass(monkeypatch)
     cfg = ConditionConfig(enabled=frozenset(ALL_CONDITIONS) - {"5m_macd"})
-    m = evaluate_series("TCS", _ts_frame(60, 100), _ts_frame(60, 100), cfg)
+    m = evaluate_series("TCS", _ts_frame(60, 100), _ts_1h_frame(), cfg)
     assert m.enabled_count == 5
 
 

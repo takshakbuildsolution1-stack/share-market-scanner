@@ -138,6 +138,9 @@ def run():  # pragma: no cover - Streamlit entrypoint
             st.info("Market is closed (09:15–15:30 IST, Mon–Fri). "
                     "Use the **Historical** tab to analyse past data any time.")
         else:
+            st.caption("Live uses the fixed default strategy (all 6 conditions, "
+                       "RSI 50 / EMA 50). The sidebar condition controls apply to "
+                       "the Historical tab.")
             auto = st.checkbox("Auto-refresh while market is open", value=False)
             interval = st.number_input("Refresh (sec)", min_value=30, value=300, step=30)
             if auto or st.button("Scan now (live)"):
@@ -181,14 +184,18 @@ def run():  # pragma: no cover - Streamlit entrypoint
                 def progress(i, total):
                     bar.progress(i / total, text=f"Scanning {i}/{total}…")
 
+                stats = {}
                 matches = scan_range(
                     picked, st.session_state.smart, st.session_state.instruments,
                     from_dt=from_dt, to_dt=to_dt, config=config,
-                    fetcher=fetcher, progress_cb=progress)
+                    fetcher=fetcher, progress_cb=progress, stats=stats)
                 bar.empty()
                 st.session_state.hist_matches = matches
+                skipped_note = (f" · {stats['skipped']} skipped"
+                                if stats.get("skipped") else "")
                 st.session_state.hist_summary = (
-                    f"{len(matches)} share(s) matched of {len(picked)} scanned · "
+                    f"{len(matches)} share(s) matched of {len(picked)} scanned"
+                    f"{skipped_note} · "
                     f"{from_d:%d %b}–{to_d:%d %b} · "
                     f"RSI≥{rsi_level}, EMA{ema_period}, "
                     f"{min_conditions}/{n_enabled}")
