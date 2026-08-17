@@ -35,8 +35,19 @@ Dashboard (local or Streamlit Cloud — main file is `streamlit_app.py`):
 ```
 
 ## Universes
-CSV files in `universes/` (`nifty50`, `custom` included). Add `nifty500.csv`
-or `fno.csv` in the same one-column `symbol` format to scan them.
+CSV files in `universes/`, one column with a `symbol` header. Shipped:
+`nifty50`, `niftymidcap150`, `niftysmallcap100`, `niftysmallcap250`,
+`niftymidsmallcap400`, `nifty500`, `fno`, `custom`.
+
+Pick one in the sidebar **Universe** dropdown; its companies are listed
+underneath (with a search box) and every one is scanned by default — remove
+any you don't want in the **Companies** box.
+
+Refresh the index lists from NSE / Angel One at any time:
+```
+.venv\Scripts\python scripts\build_universes.py
+.venv\Scripts\python scripts\build_universes.py --only niftysmallcap100
+```
 
 ## Historical scan
 The dashboard works 24×7. Open the **Historical** tab, pick a date range

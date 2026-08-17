@@ -1,12 +1,14 @@
-"""Generate universe CSVs (fno, nifty500) for the scanner.
+"""Generate universe CSVs (fno + NSE index lists) for the scanner.
 
 - F&O stock list is derived from Angel One's public scrip master
   (stock futures, instrumenttype == "FUTSTK") -- no credentials needed.
-- Nifty 500 constituents come from NSE's published index list.
+- Index constituents (Nifty 500, Midcap 150, Smallcap 100/250, MidSmallcap
+  400) come from NSE's published index lists.
 
 Usage:
     python scripts/build_universes.py
     python scripts/build_universes.py --only fno
+    python scripts/build_universes.py --only niftysmallcap100 niftymidcap150
 """
 import argparse
 import csv
@@ -16,7 +18,17 @@ from pathlib import Path
 import requests
 
 SCRIP_URL = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
-NIFTY500_URL = "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv"
+NSE_INDEX_BASE = "https://nsearchives.nseindia.com/content/indices"
+
+# universe name -> NSE index list file (without the .csv suffix)
+NSE_INDEX_FILES = {
+    "nifty500": "ind_nifty500list",
+    "niftymidcap150": "ind_niftymidcap150list",
+    "niftysmallcap100": "ind_niftysmallcap100list",
+    "niftysmallcap250": "ind_niftysmallcap250list",
+    "niftymidsmallcap400": "ind_niftymidsmallcap400list",
+}
+
 UNIVERSE_DIR = Path(__file__).resolve().parent.parent / "universes"
 
 # NSE archives reject non-browser clients; a browser-like UA is required.
@@ -64,22 +76,26 @@ def build_fno() -> list[str]:
     )
 
 
-def build_nifty500() -> list[str]:
-    """Nifty 500 constituents from NSE's published CSV (Symbol column)."""
-    resp = requests.get(NIFTY500_URL, headers=_BROWSER_HEADERS, timeout=60)
+def build_nse_index(name: str) -> list[str]:
+    """Constituents of an NSE index from its published CSV (Symbol column)."""
+    url = f"{NSE_INDEX_BASE}/{NSE_INDEX_FILES[name]}.csv"
+    resp = requests.get(url, headers=_BROWSER_HEADERS, timeout=60)
     resp.raise_for_status()
     reader = csv.DictReader(io.StringIO(resp.text))
     return sorted({row["Symbol"].strip().upper() for row in reader if row.get("Symbol")})
 
 
 def main() -> None:
+    all_names = ["fno", *NSE_INDEX_FILES]
     parser = argparse.ArgumentParser(description="Build universe CSVs")
-    parser.add_argument("--only", choices=["fno", "nifty500"],
-                        help="build just one universe (default: both)")
+    parser.add_argument("--only", nargs="+", choices=all_names, metavar="NAME",
+                        help=f"build just these universes (default: all of "
+                             f"{', '.join(all_names)})")
     args = parser.parse_args()
-    targets = [args.only] if args.only else ["fno", "nifty500"]
+    targets = args.only or all_names
 
-    builders = {"fno": build_fno, "nifty500": build_nifty500}
+    builders = {"fno": build_fno}
+    builders.update({n: (lambda n=n: build_nse_index(n)) for n in NSE_INDEX_FILES})
     for name in targets:
         try:
             symbols = builders[name]()

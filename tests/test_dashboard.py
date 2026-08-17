@@ -1,4 +1,7 @@
-from stock_scanner.dashboard import results_to_rows, available_universes
+from stock_scanner.dashboard import (
+    results_to_rows, available_universes, universe_label, filter_symbols,
+)
+from stock_scanner.config import load_universe
 from stock_scanner.strategy import ScanResult
 
 
@@ -22,6 +25,58 @@ def test_available_universes_lists_only_shipped_csvs():
     assert "fake_missing_universe" not in universes
     from stock_scanner.config import UNIVERSE_DIR
     assert set(universes) == {p.stem for p in UNIVERSE_DIR.glob("*.csv")}
+
+
+# ---------------------------------------------------------------------------
+# Broad-market universes + sidebar company list
+# ---------------------------------------------------------------------------
+EXPECTED_SIZES = {
+    "niftymidcap150": 150,
+    "niftysmallcap100": 100,
+    "niftysmallcap250": 250,
+    "niftymidsmallcap400": 400,
+}
+
+
+def test_new_index_universes_are_offered():
+    universes = available_universes()
+    for name in EXPECTED_SIZES:
+        assert name in universes
+
+
+def test_new_index_universes_load_expected_constituents():
+    for name, size in EXPECTED_SIZES.items():
+        symbols = load_universe(name)
+        # Each list is fixed-size by construction, and every symbol must be a
+        # plain uppercase NSE ticker so the instrument resolver can map it.
+        assert len(symbols) == size, name
+        assert len(set(symbols)) == size, f"{name} has duplicates"
+        assert all(s == s.upper() and s.strip() == s for s in symbols), name
+
+
+def test_universe_label_is_readable_and_falls_back():
+    assert universe_label("niftymidsmallcap400") == "Nifty MidSmallcap 400"
+    assert universe_label("niftysmallcap100") == "Nifty Smallcap 100"
+    assert universe_label("something_new") == "something_new"
+
+
+def test_available_universes_lists_known_ones_in_curated_order():
+    universes = available_universes()
+    assert universes.index("nifty50") < universes.index("nifty500")
+    assert universes.index("niftymidcap150") < universes.index("nifty500")
+
+
+def test_filter_symbols_is_case_insensitive_substring():
+    symbols = ["TATAMOTORS", "TATASTEEL", "INFY"]
+    assert filter_symbols(symbols, "tata") == ["TATAMOTORS", "TATASTEEL"]
+    assert filter_symbols(symbols, "STEEL") == ["TATASTEEL"]
+    assert filter_symbols(symbols, "zzz") == []
+
+
+def test_filter_symbols_empty_query_returns_all():
+    symbols = ["TCS", "INFY"]
+    assert filter_symbols(symbols, "") == symbols
+    assert filter_symbols(symbols, "   ") == symbols
 
 
 # ---------------------------------------------------------------------------

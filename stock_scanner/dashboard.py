@@ -23,10 +23,37 @@ def results_to_rows(results) -> list[dict]:
     ]
 
 
+# Human-readable names for the universe dropdown. The key order is also the
+# order they are offered in (small index -> broad index -> everything else).
+UNIVERSE_LABELS = {
+    "nifty50": "Nifty 50",
+    "niftymidcap150": "Nifty Midcap 150",
+    "niftysmallcap100": "Nifty Smallcap 100",
+    "niftysmallcap250": "Nifty Smallcap 250",
+    "niftymidsmallcap400": "Nifty MidSmallcap 400",
+    "nifty500": "Nifty 500",
+    "fno": "F&O stocks",
+    "custom": "Custom list",
+}
+
+
+def universe_label(name: str) -> str:
+    return UNIVERSE_LABELS.get(name, name)
+
+
 def available_universes() -> list[str]:
+    """Universes that have a CSV on disk, known ones first in curated order."""
     from stock_scanner.config import UNIVERSE_DIR
 
-    return sorted(p.stem for p in UNIVERSE_DIR.glob("*.csv"))
+    found = {p.stem for p in UNIVERSE_DIR.glob("*.csv")}
+    known = [n for n in UNIVERSE_LABELS if n in found]
+    return known + sorted(found - set(known))
+
+
+def filter_symbols(symbols, query: str) -> list[str]:
+    """Case-insensitive substring search over a symbol list."""
+    q = (query or "").strip().upper()
+    return [s for s in symbols if q in s] if q else list(symbols)
 
 
 def clamp_range(from_dt, to_dt, max_days: int = 31):
@@ -100,11 +127,24 @@ def run():  # pragma: no cover - Streamlit entrypoint
     st.title("Stock Scanner — Live & Historical")
 
     # ---- Sidebar: universe, company picker, conditions (shared by both tabs)
-    universe = st.sidebar.selectbox("Universe", available_universes())
+    universe = st.sidebar.selectbox("Universe", available_universes(),
+                                    format_func=universe_label)
     all_symbols = load_universe(universe)
     picked = st.sidebar.multiselect(
         "Companies (type to search)", all_symbols, default=all_symbols,
         help="Defaults to every company in the universe. Remove any you don't want.")
+
+    # Companies in the chosen universe, listed for reference.
+    st.sidebar.markdown(
+        f"**{universe_label(universe)} — {len(picked)} of "
+        f"{len(all_symbols)} selected**")
+    query = st.sidebar.text_input("Find a company", key=f"find_{universe}",
+                                  placeholder="e.g. TATA")
+    shown = filter_symbols(picked, query)
+    st.sidebar.dataframe(pd.DataFrame({"Symbol": shown}), hide_index=True,
+                         use_container_width=True, height=260)
+    if query and not shown:
+        st.sidebar.caption("No selected company matches that search.")
 
     with st.sidebar.expander("Conditions", expanded=False):
         rsi_level = st.number_input("RSI level", min_value=1, max_value=99, value=50)
@@ -161,7 +201,7 @@ def run():  # pragma: no cover - Streamlit entrypoint
             interval = st.number_input("Refresh (sec)", min_value=30, value=300, step=30)
             if auto or st.button("Scan now (live)"):
                 ensure_session()
-                with st.spinner(f"Scanning {universe}…"):
+                with st.spinner(f"Scanning {universe_label(universe)}…"):
                     results = scan(picked, st.session_state.smart,
                                    st.session_state.instruments)
                 rows = results_to_rows(results)
