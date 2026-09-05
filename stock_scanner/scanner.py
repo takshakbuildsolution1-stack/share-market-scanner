@@ -46,8 +46,12 @@ WARMUP_DAYS = 20
 
 def scan_range(symbols, smart, resolver, from_dt, to_dt, config,
                fetcher=fetch_candles, exchange: str = "NSE",
-               progress_cb=None, sleep=time.sleep, stats=None) -> list:
+               progress_cb=None, sleep=time.sleep, stats=None,
+               include_non_matching: bool = False) -> list:
     """Scan `symbols` over [from_dt, to_dt] and return the RangeMatches found.
+
+    With `include_non_matching`, symbols that never met the conditions are
+    returned too (``matched=False``), so the UI can show why they were rejected.
 
     If `stats` (a dict) is provided, it is populated with counts:
     ``scanned``, ``matched``, ``skipped`` (unresolved or too-few candles) and
@@ -77,7 +81,9 @@ def scan_range(symbols, smart, resolver, from_dt, to_dt, config,
                 skipped += 1
                 continue
 
-            match = evaluate_series(symbol, df_5m, df_1h, config, report_from=from_dt)
+            match = evaluate_series(symbol, df_5m, df_1h, config,
+                                    report_from=from_dt,
+                                    include_non_matching=include_non_matching)
             if match is not None:
                 matches.append(match)
         except Exception as exc:  # one bad symbol never kills the run
@@ -87,6 +93,6 @@ def scan_range(symbols, smart, resolver, from_dt, to_dt, config,
             if progress_cb is not None:
                 progress_cb(i, total)
     if stats is not None:
-        stats.update(scanned=total, matched=len(matches),
+        stats.update(scanned=total, matched=sum(1 for m in matches if m.matched),
                      skipped=skipped, errored=errored)
     return matches

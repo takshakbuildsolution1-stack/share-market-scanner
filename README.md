@@ -56,6 +56,23 @@ The dashboard works 24×7. Open the **Historical** tab, pick a date range
 with the times it matched. Results can be downloaded as CSV. The **Live** tab
 keeps the original auto-refreshing scan for market hours.
 
+## Seeing which conditions matched
+Both tabs show a ✅/❌ column per condition, so a result is never just a
+yes/no — you can see exactly which rules a share passed and which it failed
+(➖ means the condition is switched off in the sidebar).
+
+- Tick **"Also list shares that did NOT match (and why)"** (Historical) or
+  **"Show non-matching shares too"** (Live) to keep the rejected shares in the
+  table instead of hiding them.
+- The Historical tab ranks **the conditions that blocked the most shares**, so
+  you know which one to loosen or untick.
+- Pick any share under **Condition-by-condition breakdown** to see each rule in
+  plain English, whether it held, and on how many 5-minute candles of the
+  window it held on its own — a near-zero count is your bottleneck.
+
+Hover any condition checkbox in the sidebar for the rule it applies, written
+out with your current RSI level and EMA period.
+
 ## Test
 ```
 .venv\Scripts\python -m pytest -v

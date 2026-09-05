@@ -58,6 +58,22 @@ def evaluate(symbol: str, df_5m: pd.DataFrame, df_1h: pd.DataFrame,
 
 ALL_CONDITIONS = ("5m_price", "5m_rsi", "5m_macd", "1h_price", "1h_rsi", "1h_macd")
 
+# `evaluate` (live scan) spells its reason keys out in full; map them onto the
+# canonical keys above so one set of UI labels covers both scans.
+LIVE_REASON_KEYS = {
+    "5m_price": "5m_price_above_ema50",
+    "5m_rsi": "5m_rsi_crossed_50",
+    "5m_macd": "5m_macd_above_signal",
+    "1h_price": "1h_price_above_ema50",
+    "1h_rsi": "1h_rsi_ge_50",
+    "1h_macd": "1h_macd_above_signal",
+}
+
+
+def live_condition_states(result) -> dict:
+    """ScanResult.reasons keyed by the canonical condition names."""
+    return {k: bool(result.reasons.get(v)) for k, v in LIVE_REASON_KEYS.items()}
+
 
 @dataclass(frozen=True)
 class ConditionConfig:
@@ -79,6 +95,12 @@ class RangeMatch:
     price: float
     rsi_5m: float
     rsi_1h: float
+    matched: bool = True
+    # Pass/fail of every condition (enabled or not) at `last`.
+    condition_states: dict = field(default_factory=dict)
+    # How many candles in the reported window each condition held on.
+    condition_hits: dict = field(default_factory=dict)
+    window_candles: int = 0
 
 
 def _naive_ist_index(timestamps: pd.Series) -> pd.DatetimeIndex:
@@ -93,7 +115,15 @@ def _naive_ist_index(timestamps: pd.Series) -> pd.DatetimeIndex:
 
 
 def evaluate_series(symbol: str, df_5m: pd.DataFrame, df_1h: pd.DataFrame,
-                    config: ConditionConfig, report_from=None):
+                    config: ConditionConfig, report_from=None,
+                    include_non_matching: bool = False):
+    """Evaluate every 5m candle in the window.
+
+    Returns a RangeMatch for the last matching candle, or None if nothing
+    matched. With `include_non_matching`, a symbol that never matched still
+    comes back — `matched=False`, measured at the final candle of the window —
+    so the UI can show *which* conditions failed rather than just staying silent.
+    """
     if df_5m.empty or df_1h.empty:
         return None
 
@@ -129,32 +159,52 @@ def evaluate_series(symbol: str, df_5m: pd.DataFrame, df_1h: pd.DataFrame,
 
     all_conds = {**cond5, **aligned1}
     enabled = [k for k in ALL_CONDITIONS if k in config.enabled]
-    mat = pd.DataFrame({k: all_conds[k].fillna(False).astype(bool) for k in enabled},
-                       index=i5)
+    # Keep every condition in the matrix (not just the enabled ones) so the UI
+    # can show what a switched-off condition would have done.
+    full = pd.DataFrame(
+        {k: all_conds[k].fillna(False).astype(bool) for k in ALL_CONDITIONS},
+        index=i5)
+    mat = full[enabled] if enabled else pd.DataFrame(index=i5)
 
-    passed = mat.sum(axis=1)
+    passed = mat.sum(axis=1) if enabled else pd.Series(0, index=i5)
     threshold = config.min_conditions if config.min_conditions is not None else len(enabled)
     matched = passed >= threshold
+    in_window = None
     if report_from is not None:
         rf = pd.Timestamp(report_from)
         if rf.tzinfo is not None:
             rf = rf.tz_convert("Asia/Kolkata").tz_localize(None)
-        matched = matched & (i5 >= rf)
+        in_window = i5 >= rf
+        matched = matched & in_window
 
-    if not bool(matched.any()):
+    # Candles actually reported on; the warm-up bars before `report_from` are
+    # only there to prime the indicators.
+    window = full.loc[in_window] if in_window is not None else full
+    hits = list(i5[matched])
+
+    if hits:
+        first, last, hit_count, did_match = hits[0], hits[-1], len(hits), True
+    elif include_non_matching and len(window):
+        # Nothing matched: report the final candle of the window so the user
+        # can see which conditions were standing in the way.
+        first = last = window.index[-1]
+        hit_count, did_match = 0, False
+    else:
         return None
 
-    hits = list(i5[matched])
-    last = hits[-1]
     return RangeMatch(
         symbol=symbol,
         timestamps=hits,
-        hit_count=len(hits),
-        first=hits[0],
+        hit_count=hit_count,
+        first=first,
         last=last,
         conditions_passed=int(passed.loc[last]),
         enabled_count=len(enabled),
         price=float(c5.loc[last]),
         rsi_5m=float(rsi5.loc[last]),
         rsi_1h=float(rsi1_aligned.loc[last]),
+        matched=did_match,
+        condition_states={k: bool(full.loc[last, k]) for k in ALL_CONDITIONS},
+        condition_hits={k: int(window[k].sum()) for k in ALL_CONDITIONS},
+        window_candles=int(len(window)),
     )

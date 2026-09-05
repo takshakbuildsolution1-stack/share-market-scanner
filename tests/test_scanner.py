@@ -142,3 +142,41 @@ def test_scan_range_populates_stats():
     assert stats["scanned"] == 2
     assert stats["skipped"] == 1  # BADSYM had no token
     assert stats["errored"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Reporting non-matching symbols so the UI can explain the rejection
+# ---------------------------------------------------------------------------
+def _ts_falling_frame(n=60):
+    """Steadily falling closes: price stays below EMA, so nothing matches."""
+    idx = pd.date_range("2026-07-01 09:15", periods=n, freq="5min")
+    closes = [float(n - i) for i in range(n)]
+    return pd.DataFrame({
+        "timestamp": idx.astype(str), "close": closes,
+        "open": closes, "high": closes, "low": closes, "volume": [1] * n,
+    })
+
+
+def test_scan_range_omits_non_matching_by_default():
+    frm, to = _window()
+    results = scan_range(["TCS"], smart=object(), resolver=Resolver(),
+                         from_dt=frm, to_dt=to, config=ConditionConfig(),
+                         fetcher=make_range_fetcher(_ts_falling_frame()),
+                         sleep=lambda s: None)
+    assert results == []
+
+
+def test_scan_range_can_return_non_matching_with_condition_detail():
+    frm, to = _window()
+    stats = {}
+    results = scan_range(["TCS"], smart=object(), resolver=Resolver(),
+                         from_dt=frm, to_dt=to, config=ConditionConfig(),
+                         fetcher=make_range_fetcher(_ts_falling_frame()),
+                         sleep=lambda s: None, stats=stats,
+                         include_non_matching=True)
+    assert len(results) == 1
+    miss = results[0]
+    assert miss.symbol == "TCS" and miss.matched is False
+    assert miss.condition_states["5m_price"] is False  # the reason it failed
+    # A non-match must never be counted as a match in the summary line.
+    assert stats["matched"] == 0

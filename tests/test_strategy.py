@@ -170,3 +170,75 @@ def test_evaluate_series_report_from_filters_earlier_hits(monkeypatch):
     cutoff = pd.to_datetime(frame["timestamp"]).iloc[50]
     m = evaluate_series("TCS", frame, frame, cfg, report_from=cutoff)
     assert m is None or m.first >= cutoff
+
+
+# ---------------------------------------------------------------------------
+# Per-condition reporting (which conditions matched, which did not)
+# ---------------------------------------------------------------------------
+from stock_scanner.strategy import live_condition_states
+
+
+def test_live_condition_states_maps_reason_keys_to_canonical_names():
+    res = ScanResult("TCS", False, 100, 101, 55, 60, {
+        "5m_price_above_ema50": True, "5m_rsi_crossed_50": False,
+        "5m_macd_above_signal": True, "1h_price_above_ema50": True,
+        "1h_rsi_ge_50": False, "1h_macd_above_signal": True,
+    })
+    states = live_condition_states(res)
+    assert set(states) == set(ALL_CONDITIONS)
+    assert states["5m_price"] is True
+    assert states["5m_rsi"] is False
+    assert states["1h_rsi"] is False
+
+
+def test_evaluate_series_reports_every_condition_state(monkeypatch):
+    _patch_series_all_pass(monkeypatch)
+    m = evaluate_series("TCS", _ts_frame(60, 100), _ts_1h_frame(), ConditionConfig())
+    # Every condition is reported, not just the ones that decided the match.
+    assert set(m.condition_states) == set(ALL_CONDITIONS)
+    assert all(m.condition_states.values())
+    assert set(m.condition_hits) == set(ALL_CONDITIONS)
+    assert m.window_candles == 60
+    assert m.condition_hits["5m_price"] == 60  # held on every candle
+    assert m.condition_hits["5m_rsi"] == 1     # the crossover fires once
+    assert m.matched is True
+
+
+def test_evaluate_series_reports_disabled_conditions_too(monkeypatch):
+    _patch_series_all_pass(monkeypatch)
+    cfg = ConditionConfig(enabled=frozenset(ALL_CONDITIONS) - {"5m_macd"})
+    m = evaluate_series("TCS", _ts_frame(60, 100), _ts_1h_frame(), cfg)
+    # Switched off for matching, but still measured so the UI can show it.
+    assert m.enabled_count == 5
+    assert "5m_macd" in m.condition_states
+
+
+def test_evaluate_series_returns_non_match_with_failing_conditions(monkeypatch):
+    _patch_series_all_pass(monkeypatch)
+    monkeypatch.setattr(strategy, "ema", lambda c, p: pd.Series(150.0, index=c.index))
+    args = ("TCS", _ts_frame(60, 100), _ts_1h_frame(), ConditionConfig())
+    assert evaluate_series(*args) is None  # unchanged default: silent on misses
+    m = evaluate_series(*args, include_non_matching=True)
+    assert m is not None
+    assert m.matched is False
+    assert m.hit_count == 0 and m.timestamps == []
+    # The two price conditions are what rejected it.
+    assert m.condition_states["5m_price"] is False
+    assert m.condition_states["1h_price"] is False
+    assert m.condition_states["5m_macd"] is True
+    # Measured at the LAST candle, where the one-off RSI crossover no longer
+    # holds either, so 3 of 6 pass there.
+    assert m.condition_states["5m_rsi"] is False
+    assert m.conditions_passed == 3 and m.enabled_count == 6
+    assert m.condition_hits["5m_price"] == 0   # never held, all window long
+
+
+def test_evaluate_series_window_counts_exclude_warmup(monkeypatch):
+    _patch_series_all_pass(monkeypatch)
+    frame = _ts_frame(60, 100)
+    cutoff = pd.to_datetime(frame["timestamp"]).iloc[50]
+    m = evaluate_series("TCS", frame, _ts_1h_frame(), ConditionConfig(),
+                        report_from=cutoff, include_non_matching=True)
+    # Only the reported window is counted, not the warm-up candles before it.
+    assert m.window_candles == 10
+    assert m.condition_hits["5m_price"] == 10

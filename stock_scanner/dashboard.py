@@ -8,19 +8,122 @@ from datetime import timedelta
 
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 
-from stock_scanner.strategy import ConditionConfig, ALL_CONDITIONS
+from stock_scanner.strategy import (
+    ConditionConfig, ALL_CONDITIONS, live_condition_states,
+)
+
+# ---------------------------------------------------------------------------
+# Condition reporting: names, plain-English rules and pass/fail marks so the
+# user can see WHICH conditions matched and which did not, not just a verdict.
+# ---------------------------------------------------------------------------
+CONDITION_LABELS = {
+    "5m_price": "5m price > EMA",
+    "5m_rsi": "5m RSI cross",
+    "5m_macd": "5m MACD > signal",
+    "1h_price": "1h price > EMA",
+    "1h_rsi": "1h RSI ≥ level",
+    "1h_macd": "1h MACD > signal",
+}
+
+PASS_MARK = "✅"
+FAIL_MARK = "❌"
+OFF_MARK = "➖"
+UNKNOWN_MARK = "—"
+
+LEGEND = (f"{PASS_MARK} condition passed · {FAIL_MARK} condition failed · "
+          f"{OFF_MARK} condition switched off in the sidebar")
 
 
-def results_to_rows(results) -> list[dict]:
-    return [
-        {
+def condition_label(key: str) -> str:
+    return CONDITION_LABELS.get(key, key)
+
+
+def mark(flag) -> str:
+    """✅ / ❌ for a known pass/fail, — when it was never measured."""
+    if flag is None:
+        return UNKNOWN_MARK
+    return PASS_MARK if flag else FAIL_MARK
+
+
+def condition_rules(config) -> dict:
+    """Each condition spelled out in plain English, with the live numbers in it."""
+    level = f"{float(config.rsi_level):g}"
+    n = int(config.ema_period)
+    return {
+        "5m_price": f"5-minute close is above its EMA{n}",
+        "5m_rsi": f"5-minute RSI crossed up through {level} on that candle",
+        "5m_macd": "5-minute MACD line is above its signal line",
+        "1h_price": f"1-hour close is above its EMA{n}",
+        "1h_rsi": f"1-hour RSI is at or above {level}",
+        "1h_macd": "1-hour MACD line is above its signal line",
+    }
+
+
+def condition_columns(states, enabled=None) -> dict:
+    """One ✅/❌/➖ column per condition, ready to widen a results table with."""
+    states = states or {}
+    return {
+        condition_label(key): (OFF_MARK if enabled is not None and key not in enabled
+                               else mark(states.get(key)))
+        for key in ALL_CONDITIONS
+    }
+
+
+def condition_breakdown_rows(match, config) -> list[dict]:
+    """Per-condition detail for one share: the rule, whether it is in use,
+    whether it held at the reported candle, and how often it held overall."""
+    rules = condition_rules(config)
+    total = match.window_candles
+    rows = []
+    for key in ALL_CONDITIONS:
+        in_use = key in config.enabled
+        state = match.condition_states.get(key)
+        hits = match.condition_hits.get(key)
+        rows.append({
+            "Condition": condition_label(key),
+            "What it means": rules[key],
+            "Used?": "yes" if in_use else "no",
+            "Result": mark(state) if in_use else f"{OFF_MARK} not used",
+            "Held on": (f"{hits} of {total} candles"
+                        if hits is not None and total else UNKNOWN_MARK),
+        })
+    return rows
+
+
+def blocking_conditions(match, config) -> list[str]:
+    """The in-use conditions that failed at the reported candle."""
+    return [condition_label(k) for k in ALL_CONDITIONS
+            if k in config.enabled and match.condition_states.get(k) is False]
+
+
+def blocker_summary(matches, config) -> list[dict]:
+    """Across the non-matching shares, how often each condition was the one
+    standing in the way — points straight at the condition to loosen."""
+    misses = [m for m in matches if not m.matched]
+    counts = {}
+    for m in misses:
+        for label in blocking_conditions(m, config):
+            counts[label] = counts.get(label, 0) + 1
+    return [{"Condition": label, "Blocked": counts[label],
+             "Share of non-matches": f"{counts[label] / len(misses):.0%}"}
+            for label in sorted(counts, key=counts.get, reverse=True)]
+
+
+def results_to_rows(results, matched_only: bool = True) -> list[dict]:
+    rows = []
+    for r in results:
+        if matched_only and not r.matched:
+            continue
+        row = {
             "Symbol": r.symbol,
+            "Match": mark(r.matched),
             "Price 5m": r.price_5m,
             "RSI 5m": round(r.rsi_5m, 1),
             "RSI 1h": round(r.rsi_1h, 1),
         }
-        for r in results if r.matched
-    ]
+        row.update(condition_columns(live_condition_states(r)))
+        rows.append(row)
+    return rows
 
 
 # Human-readable names for the universe dropdown. The key order is also the
@@ -73,20 +176,23 @@ def build_condition_config(rsi_level, ema_period, enabled_map, min_conditions):
     )
 
 
-def range_matches_to_rows(matches) -> list[dict]:
-    return [
-        {
+def range_matches_to_rows(matches, enabled=None) -> list[dict]:
+    rows = []
+    for m in matches:
+        row = {
             "Symbol": m.symbol,
-            "First matched": m.first.strftime("%d %b %H:%M"),
-            "Last matched": m.last.strftime("%d %b %H:%M"),
+            "Match": mark(m.matched),
+            "First matched": m.first.strftime("%d %b %H:%M") if m.matched else UNKNOWN_MARK,
+            "Last matched": m.last.strftime("%d %b %H:%M") if m.matched else UNKNOWN_MARK,
             "# hits": m.hit_count,
             "Conditions": f"{m.conditions_passed}/{m.enabled_count}",
             "Price": round(m.price, 2),
             "RSI 5m": round(m.rsi_5m, 1),
             "RSI 1h": round(m.rsi_1h, 1),
         }
-        for m in matches
-    ]
+        row.update(condition_columns(m.condition_states, enabled))
+        rows.append(row)
+    return rows
 
 
 def _load_secrets_into_env() -> None:
@@ -149,16 +255,17 @@ def run():  # pragma: no cover - Streamlit entrypoint
     with st.sidebar.expander("Conditions", expanded=False):
         rsi_level = st.number_input("RSI level", min_value=1, max_value=99, value=50)
         ema_period = st.number_input("EMA period", min_value=2, max_value=200, value=50)
-        labels = {
-            "5m_price": "5m price > EMA", "5m_rsi": "5m RSI cross",
-            "5m_macd": "5m MACD > signal", "1h_price": "1h price > EMA",
-            "1h_rsi": "1h RSI ≥ level", "1h_macd": "1h MACD > signal",
-        }
-        enabled_map = {k: st.checkbox(labels[k], value=True, key=f"cond_{k}")
+        # Spell out what each checkbox actually tests, using the numbers above.
+        rules = condition_rules(ConditionConfig(rsi_level=float(rsi_level),
+                                                ema_period=int(ema_period)))
+        enabled_map = {k: st.checkbox(condition_label(k), value=True,
+                                      key=f"cond_{k}", help=rules[k])
                        for k in ALL_CONDITIONS}
         n_enabled = sum(enabled_map.values()) or 1
         min_conditions = st.slider("Match if at least N conditions pass",
                                    1, n_enabled, n_enabled)
+        st.caption("A share matches when at least this many of the ticked "
+                   "conditions hold on the same 5-minute candle.")
 
     config = build_condition_config(rsi_level, ema_period, enabled_map, min_conditions)
 
@@ -199,14 +306,27 @@ def run():  # pragma: no cover - Streamlit entrypoint
                        "the Historical tab.")
             auto = st.checkbox("Auto-refresh while market is open", value=False)
             interval = st.number_input("Refresh (sec)", min_value=30, value=300, step=30)
+            show_all_live = st.checkbox(
+                "Show non-matching shares too", value=True,
+                help="Keeps every scanned share in the table so you can see "
+                     "which conditions passed and which failed.")
             if auto or st.button("Scan now (live)"):
                 ensure_session()
                 with st.spinner(f"Scanning {universe_label(universe)}…"):
                     results = scan(picked, st.session_state.smart,
                                    st.session_state.instruments)
-                rows = results_to_rows(results)
-                st.caption(f"{len(rows)} match(es) of {len(picked)} scanned")
-                st.dataframe(pd.DataFrame(rows), use_container_width=True)
+                n_matched = sum(1 for r in results if r.matched)
+                rows = results_to_rows(results, matched_only=not show_all_live)
+                st.caption(f"{n_matched} match(es) of {len(picked)} scanned · {LEGEND}")
+                st.dataframe(pd.DataFrame(rows), use_container_width=True,
+                             hide_index=True)
+                live_cfg = ConditionConfig()  # live always runs the fixed default
+                with st.expander("What each condition means"):
+                    st.dataframe(
+                        pd.DataFrame([{"Condition": condition_label(k),
+                                       "What it means": v}
+                                      for k, v in condition_rules(live_cfg).items()]),
+                        use_container_width=True, hide_index=True)
                 if auto:
                     time.sleep(interval)
                     st.rerun()
@@ -226,6 +346,11 @@ def run():  # pragma: no cover - Streamlit entrypoint
 
         from_d, to_d = clamp_range(from_d, to_d, max_days=31)
 
+        show_misses = st.checkbox(
+            "Also list shares that did NOT match (and why)", value=True,
+            help="Every scanned share is kept, with a ✅/❌ per condition, so "
+                 "you can see exactly which rule rejected it.")
+
         if st.button("Scan history", type="primary"):
             if not picked:
                 st.warning("Pick at least one company in the sidebar.")
@@ -244,13 +369,16 @@ def run():  # pragma: no cover - Streamlit entrypoint
                 matches = scan_range(
                     picked, st.session_state.smart, st.session_state.instruments,
                     from_dt=from_dt, to_dt=to_dt, config=config,
-                    fetcher=fetcher, progress_cb=progress, stats=stats)
+                    fetcher=fetcher, progress_cb=progress, stats=stats,
+                    include_non_matching=show_misses)
                 bar.empty()
                 st.session_state.hist_matches = matches
+                st.session_state.hist_config = config
                 skipped_note = (f" · {stats['skipped']} skipped"
                                 if stats.get("skipped") else "")
                 st.session_state.hist_summary = (
-                    f"{len(matches)} share(s) matched of {len(picked)} scanned"
+                    f"{stats.get('matched', 0)} share(s) matched of "
+                    f"{len(picked)} scanned"
                     f"{skipped_note} · "
                     f"{from_d:%d %b}–{to_d:%d %b} · "
                     f"RSI≥{rsi_level}, EMA{ema_period}, "
@@ -258,20 +386,67 @@ def run():  # pragma: no cover - Streamlit entrypoint
 
         if st.session_state.get("hist_matches") is not None:
             matches = st.session_state.hist_matches
+            cfg = st.session_state.get("hist_config", config)
+            hits = [m for m in matches if m.matched]
+            misses = [m for m in matches if not m.matched]
             st.caption(st.session_state.get("hist_summary", ""))
-            if not matches:
+            st.caption(LEGEND)
+
+            if not hits:
                 st.info("No shares met these conditions in this window — "
                         "try widening the range or lowering the N-of conditions.")
             else:
-                rows = range_matches_to_rows(matches)
-                df = pd.DataFrame(rows)
-                st.dataframe(df, use_container_width=True)
+                df = pd.DataFrame(range_matches_to_rows(hits, cfg.enabled))
+                st.dataframe(df, use_container_width=True, hide_index=True)
                 st.download_button("Download CSV", df.to_csv(index=False),
                                    file_name="scanner_matches.csv", mime="text/csv")
-                sym = st.selectbox("Inspect a share's matching times",
-                                   [m.symbol for m in matches])
+
+            if misses:
+                blockers = blocker_summary(matches, cfg)
+                with st.expander(f"{len(misses)} share(s) did NOT match — see why",
+                                 expanded=not hits):
+                    if blockers:
+                        st.markdown("**Conditions that blocked the most shares**")
+                        st.dataframe(pd.DataFrame(blockers),
+                                     use_container_width=True, hide_index=True)
+                        st.caption("Untick or loosen the top condition to widen "
+                                   "the results.")
+                    st.markdown("**Each share, measured on the last candle of "
+                                "the window**")
+                    miss_df = pd.DataFrame(
+                        range_matches_to_rows(misses, cfg.enabled))
+                    st.dataframe(miss_df, use_container_width=True,
+                                 hide_index=True)
+                    st.download_button(
+                        "Download non-matches CSV", miss_df.to_csv(index=False),
+                        file_name="scanner_non_matches.csv", mime="text/csv")
+
+            if matches:
+                st.markdown("---")
+                st.markdown("### Condition-by-condition breakdown")
+                sym = st.selectbox("Pick a share", [m.symbol for m in matches])
                 chosen = next(m for m in matches if m.symbol == sym)
-                st.write([t.strftime("%d %b %H:%M") for t in chosen.timestamps])
+                when = chosen.last.strftime("%d %b %H:%M")
+                if chosen.matched:
+                    st.success(f"**{sym}** matched {chosen.hit_count} time(s); "
+                               f"below is its last match, at {when}.")
+                else:
+                    failed = blocking_conditions(chosen, cfg)
+                    st.warning(
+                        f"**{sym}** never matched. Measured at {when}, "
+                        + (f"it failed on: {', '.join(failed)}." if failed else
+                           "it passed every condition but not enough of them "
+                           "on the same candle."))
+                st.dataframe(pd.DataFrame(condition_breakdown_rows(chosen, cfg)),
+                             use_container_width=True, hide_index=True)
+                st.caption(
+                    f"'Held on' counts the 5-minute candles in {from_d:%d %b}–"
+                    f"{to_d:%d %b} where that condition was true on its own — "
+                    "a low count is the condition to loosen.")
+                if chosen.matched:
+                    with st.expander(f"All {chosen.hit_count} matching candle(s)"):
+                        st.write([t.strftime("%d %b %H:%M")
+                                  for t in chosen.timestamps])
 
 
 if __name__ == "__main__":

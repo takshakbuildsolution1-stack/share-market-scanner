@@ -137,3 +137,118 @@ def test_build_condition_config_drops_disabled():
                                  enabled_map=enabled_map, min_conditions=None)
     assert "5m_macd" not in cfg.enabled
     assert len(cfg.enabled) == 5
+
+
+# ---------------------------------------------------------------------------
+# Showing which conditions matched and which did not
+# ---------------------------------------------------------------------------
+from stock_scanner.dashboard import (
+    CONDITION_LABELS, PASS_MARK, FAIL_MARK, OFF_MARK, condition_label,
+    condition_rules, condition_columns, condition_breakdown_rows,
+    blocking_conditions, blocker_summary, mark,
+)
+from stock_scanner.strategy import ConditionConfig
+
+_ALL_TRUE = {k: True for k in ALL_CONDITIONS}
+
+
+def _range_match(symbol="TCS", matched=True, states=None, hits=None, window=100):
+    return RangeMatch(
+        symbol=symbol, timestamps=[datetime(2026, 7, 24, 11, 5)] if matched else [],
+        hit_count=3 if matched else 0,
+        first=datetime(2026, 7, 24, 11, 5), last=datetime(2026, 7, 28, 14, 30),
+        conditions_passed=6 if matched else 4, enabled_count=6,
+        price=3910.5, rsi_5m=61.2, rsi_1h=57.8, matched=matched,
+        condition_states=states if states is not None else dict(_ALL_TRUE),
+        condition_hits=hits or {k: 50 for k in ALL_CONDITIONS},
+        window_candles=window)
+
+
+def test_mark_distinguishes_pass_fail_and_unknown():
+    assert mark(True) == PASS_MARK
+    assert mark(False) == FAIL_MARK
+    assert mark(None) not in (PASS_MARK, FAIL_MARK)
+
+
+def test_condition_rules_spell_out_the_live_numbers():
+    rules = condition_rules(ConditionConfig(rsi_level=60, ema_period=21))
+    assert "EMA21" in rules["5m_price"]
+    assert "60" in rules["1h_rsi"]
+    assert set(rules) == set(ALL_CONDITIONS)
+
+
+def test_condition_columns_marks_pass_fail_and_switched_off():
+    states = dict(_ALL_TRUE, **{"1h_macd": False})
+    cols = condition_columns(states, enabled=frozenset(ALL_CONDITIONS) - {"5m_rsi"})
+    assert cols[condition_label("5m_price")] == PASS_MARK
+    assert cols[condition_label("1h_macd")] == FAIL_MARK
+    assert cols[condition_label("5m_rsi")] == OFF_MARK  # not used for matching
+
+
+def test_results_to_rows_shows_a_column_per_condition():
+    reasons = {"5m_price_above_ema50": True, "5m_rsi_crossed_50": False,
+               "5m_macd_above_signal": True, "1h_price_above_ema50": True,
+               "1h_rsi_ge_50": True, "1h_macd_above_signal": True}
+    rows = results_to_rows([ScanResult("TCS", False, 100, 101, 55, 60, reasons)],
+                           matched_only=False)
+    assert len(rows) == 1
+    assert rows[0]["Match"] == FAIL_MARK
+    assert rows[0][condition_label("5m_price")] == PASS_MARK
+    assert rows[0][condition_label("5m_rsi")] == FAIL_MARK
+
+
+def test_results_to_rows_still_filters_by_default():
+    results = [ScanResult("TCS", True, 100, 101, 55, 60, {}),
+               ScanResult("INFY", False, 90, 91, 40, 45, {})]
+    assert [r["Symbol"] for r in results_to_rows(results)] == ["TCS"]
+    assert len(results_to_rows(results, matched_only=False)) == 2
+
+
+def test_range_matches_to_rows_carries_condition_marks():
+    m = _range_match(matched=False, states=dict(_ALL_TRUE, **{"1h_rsi": False}))
+    row = range_matches_to_rows([m], enabled=frozenset(ALL_CONDITIONS))[0]
+    assert row["Match"] == FAIL_MARK
+    assert row["First matched"] == row["Last matched"]  # both blanked out
+    assert row[condition_label("1h_rsi")] == FAIL_MARK
+    assert row[condition_label("5m_macd")] == PASS_MARK
+
+
+def test_condition_breakdown_rows_cover_every_condition():
+    m = _range_match(states=dict(_ALL_TRUE, **{"5m_macd": False}),
+                     hits={k: 7 for k in ALL_CONDITIONS}, window=120)
+    cfg = ConditionConfig(enabled=frozenset(ALL_CONDITIONS) - {"1h_macd"})
+    rows = condition_breakdown_rows(m, cfg)
+    assert [r["Condition"] for r in rows] == [CONDITION_LABELS[k] for k in ALL_CONDITIONS]
+    by_label = {r["Condition"]: r for r in rows}
+    assert by_label[condition_label("5m_macd")]["Result"] == FAIL_MARK
+    assert by_label[condition_label("5m_macd")]["Used?"] == "yes"
+    assert by_label[condition_label("1h_macd")]["Used?"] == "no"
+    assert by_label[condition_label("5m_price")]["Held on"] == "7 of 120 candles"
+
+
+def test_blocking_conditions_lists_only_enabled_failures():
+    m = _range_match(matched=False,
+                     states=dict(_ALL_TRUE, **{"5m_rsi": False, "1h_macd": False}))
+    cfg = ConditionConfig(enabled=frozenset(ALL_CONDITIONS) - {"1h_macd"})
+    # 1h_macd also failed but is switched off, so it did not block anything.
+    assert blocking_conditions(m, cfg) == [condition_label("5m_rsi")]
+
+
+def test_blocker_summary_ranks_the_most_common_blocker():
+    cfg = ConditionConfig()
+    matches = [
+        _range_match("A", matched=False, states=dict(_ALL_TRUE, **{"1h_rsi": False})),
+        _range_match("B", matched=False,
+                     states=dict(_ALL_TRUE, **{"1h_rsi": False, "5m_macd": False})),
+        _range_match("C", matched=True),  # a match never counts as a blocker
+    ]
+    summary = blocker_summary(matches, cfg)
+    assert summary[0]["Condition"] == condition_label("1h_rsi")
+    assert summary[0]["Blocked"] == 2
+    assert summary[0]["Share of non-matches"] == "100%"
+    assert {r["Condition"] for r in summary} == {condition_label("1h_rsi"),
+                                                 condition_label("5m_macd")}
+
+
+def test_blocker_summary_is_empty_without_misses():
+    assert blocker_summary([_range_match("A")], ConditionConfig()) == []
