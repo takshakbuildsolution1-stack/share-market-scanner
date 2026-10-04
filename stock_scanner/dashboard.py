@@ -314,6 +314,8 @@ def worker_health(status: dict, now) -> tuple[str, str]:
                      f"{status.get('with_data', '?')} with data).")
     if status.get("next_scan"):
         parts.append(f"Next scan {status['next_scan'][:16]} IST.")
+    if status.get("telegram"):
+        parts.append(f"Telegram alerts {status['telegram']}.")
     return ("ok", " ".join(parts))
 
 

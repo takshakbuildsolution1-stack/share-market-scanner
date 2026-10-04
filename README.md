@@ -102,6 +102,21 @@ Both programs restart by themselves after a crash or reboot. Worker log:
 `journalctl -u scanner-worker -f`. A scan takes about 1 second per share, so
 keep `ALERT_UNIVERSE` to ~250 shares or fewer for alerts within one candle.
 
+### Telegram alerts (optional)
+The worker can also message you on Telegram for every new breakout, so alerts
+reach your phone even when the dashboard is closed.
+
+1. In Telegram, message **@BotFather**, send `/newbot`, and copy the token.
+2. Open your new bot and press **Start**.
+3. Put `TELEGRAM_BOT_TOKEN=<token>` in `.env`, then run
+   `python -m stock_scanner.telegram` — it prints your chat id.
+4. Add `TELEGRAM_CHAT_ID=<id>` to `.env` and run the same command again; a
+   test message arrives. Restart the worker to switch alerts on.
+
+Only signals from the last 10 minutes are sent, so a worker restart mid-day
+doesn't resend the morning's alerts (they still appear in the Notifications
+tab).
+
 ## Test
 ```
 .venv\Scripts\python -m pytest -v
