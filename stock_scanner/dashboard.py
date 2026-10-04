@@ -269,6 +269,54 @@ def new_breakout_alerts(results, seen) -> list:
     return fresh
 
 
+# ---------------------------------------------------------------------------
+# Notifications tab (alerts raised by the background worker)
+# ---------------------------------------------------------------------------
+# No heartbeat for this long => the worker is not running.
+WORKER_STALE = timedelta(minutes=15)
+
+
+def notification_rows(alerts) -> list[dict]:
+    return [{
+        "Time": a["candle"][11:16],
+        "Symbol": a["symbol"],
+        "Price": round(a["price"], 2),
+        "PDH": round(a["pdh"], 2),
+        "1st candle high": round(a["first_high"], 2),
+        "VWAP": round(a["vwap"], 2),
+        "ADX": round(a["adx"], 1),
+        "Volume x avg": round(a["volume_ratio"], 2),
+        "Alerted at": a["created_at"][11:19],
+    } for a in alerts]
+
+
+def worker_health(status: dict, now) -> tuple[str, str]:
+    """('ok' | 'warning' | 'error', message) describing the background worker.
+    `now` is a tz-naive IST datetime."""
+    from datetime import datetime
+
+    if not status:
+        return ("warning", "The background scanner has never run on this "
+                           "server, so no alerts will arrive. See README → "
+                           "'Real-time alerts' to start it.")
+    beat = status.get("heartbeat") or status.get("last_scan")
+    if beat and now - datetime.strptime(beat, "%Y-%m-%d %H:%M:%S") > WORKER_STALE:
+        return ("error", f"The background scanner looks stopped — last sign "
+                         f"of life {beat} IST.")
+    if status.get("state") == "error":
+        return ("error", f"The last scan failed at {status.get('last_error')}: "
+                         f"{status.get('error')}. It retries at the next candle.")
+    parts = [f"Background scanner running on {status.get('universe', '?')} "
+             f"({status.get('symbols', '?')} shares)."]
+    if status.get("last_scan"):
+        parts.append(f"Last scan {status['last_scan'][11:16]} IST "
+                     f"({status.get('scan_seconds', '?')}s, "
+                     f"{status.get('with_data', '?')} with data).")
+    if status.get("next_scan"):
+        parts.append(f"Next scan {status['next_scan'][:16]} IST.")
+    return ("ok", " ".join(parts))
+
+
 def _load_secrets_into_env() -> None:
     """Bridge Streamlit Cloud 'Secrets' into env vars for Settings.from_env().
 
@@ -279,7 +327,7 @@ def _load_secrets_into_env() -> None:
     import streamlit as st
 
     keys = ("ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_PIN",
-            "ANGEL_TOTP_SECRET", "SCAN_INTERVAL_SEC")
+            "ANGEL_TOTP_SECRET", "SCAN_INTERVAL_SEC", "DASHBOARD_PASSWORD")
     try:
         for key in keys:
             if key in st.secrets:
@@ -304,6 +352,20 @@ def run():  # pragma: no cover - Streamlit entrypoint
 
     IST = ZoneInfo("Asia/Kolkata")
     st.set_page_config(page_title="Angel One Scanner", layout="wide")
+
+    # On a self-hosted server the page is reachable by anyone with the address,
+    # so DASHBOARD_PASSWORD (if set) must be entered before anything loads.
+    _load_secrets_into_env()
+    password = _os.environ.get("DASHBOARD_PASSWORD")
+    if password and not st.session_state.get("authed"):
+        import hmac
+        entered = st.text_input("Password", type="password")
+        if entered and hmac.compare_digest(entered, password):
+            st.session_state.authed = True
+            st.rerun()
+        if entered:
+            st.error("Wrong password.")
+        st.stop()
     st.title("Stock Scanner — Live & Historical")
 
     # ---- Sidebar: universe, company picker, conditions (shared by both tabs)
@@ -367,7 +429,11 @@ def run():  # pragma: no cover - Streamlit entrypoint
                 st.session_state.smart = login(settings)
                 st.session_state.instruments = InstrumentMaster.load()
 
-    live_tab, hist_tab, bo_tab = st.tabs(["Live", "Historical", "Bullish Breakout"])
+    # Auto-refreshing tabs set this instead of sleeping in place, so every tab
+    # draws first and the page reruns once at the very end.
+    rerun_after = []
+    live_tab, hist_tab, bo_tab, notif_tab = st.tabs(
+        ["Live", "Historical", "Bullish Breakout", "🔔 Notifications"])
 
     # ---- Live tab -----------------------------------------------------------
     with live_tab:
@@ -402,8 +468,7 @@ def run():  # pragma: no cover - Streamlit entrypoint
                                       for k, v in condition_rules(live_cfg).items()]),
                         use_container_width=True, hide_index=True)
                 if auto:
-                    time.sleep(interval)
-                    st.rerun()
+                    rerun_after.append(interval)
 
     # ---- Historical tab -----------------------------------------------------
     with hist_tab:
@@ -626,8 +691,54 @@ def run():  # pragma: no cover - Streamlit entrypoint
                                  use_container_width=True, hide_index=True)
 
         if bo_auto:
-            time.sleep(bo_every)
-            st.rerun()
+            rerun_after.append(bo_every)
+
+    # ---- Notifications tab --------------------------------------------------
+    with notif_tab:
+        from stock_scanner.alerts import AlertStore
+
+        st.caption("Bullish-breakout alerts found by the background scanner "
+                   "right after each 5-minute candle closes. This page checks "
+                   "for new ones every 30 seconds.")
+        notif_day = st.date_input("Day", value=datetime.now(IST).date(),
+                                  max_value=datetime.now(IST).date(),
+                                  key="notif_day")
+
+        @st.fragment(run_every=30)
+        def notifications():
+            store = AlertStore()
+            now = datetime.now(IST).replace(tzinfo=None)
+            level, msg = worker_health(store.status(), now)
+            {"ok": st.caption, "warning": st.warning, "error": st.error}[level](msg)
+
+            alerts = store.alerts(day=notif_day)
+            # Pop up anything that arrived since this browser last looked.
+            # The first look only sets the baseline, so old alerts don't flood.
+            newest = alerts[0]["id"] if alerts else 0
+            last_seen = st.session_state.get("notif_last_id")
+            if last_seen is not None:
+                for a in reversed([a for a in alerts if a["id"] > last_seen]):
+                    st.toast(f"🔔 {a['symbol']} bullish breakout at "
+                             f"{a['candle'][11:16]} — ₹{a['price']:,.2f}")
+            st.session_state.notif_last_id = max(newest, last_seen or 0)
+
+            if not alerts:
+                st.info(f"No breakout alerts on {notif_day:%d %b %Y} yet.")
+                return
+            st.markdown(f"**{len(alerts)} alert(s) from "
+                        f"{len({a['symbol'] for a in alerts})} share(s)** "
+                        "— newest first")
+            df = pd.DataFrame(notification_rows(alerts))
+            st.dataframe(df, use_container_width=True, hide_index=True)
+            st.download_button("Download CSV", df.to_csv(index=False),
+                               file_name=f"alerts_{notif_day}.csv",
+                               mime="text/csv")
+
+        notifications()
+
+    if rerun_after:
+        time.sleep(min(rerun_after))
+        st.rerun()
 
 
 if __name__ == "__main__":

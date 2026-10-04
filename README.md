@@ -73,6 +73,35 @@ yes/no — you can see exactly which rules a share passed and which it failed
 Hover any condition checkbox in the sidebar for the rule it applies, written
 out with your current RSI level and EMA period.
 
+## Bullish breakout
+The **Bullish Breakout** tab lists the shares where all six of these hold on
+the same 5-minute candle of a trading day: close above the previous day's
+high, close above the high of the day's first (09:15) candle,
+EMA10 > EMA20 > EMA50, ADX above 25, close above VWAP, and volume at least
+1.5× the average of the previous 20 candles. ADX level and volume settings are
+adjustable on the tab.
+
+## Real-time alerts (cloud server)
+A background worker runs the breakout scan right after every 5-minute candle
+closes (09:20–15:30 IST, Mon–Fri), using closed candles only, and saves each
+new signal. The **🔔 Notifications** tab shows them and pops up new ones,
+checking every 30 seconds.
+
+The worker and the dashboard share one alert database, so both run on the
+same server (not Streamlit Cloud):
+
+1. Create a small Ubuntu 22.04/24.04 server with any cloud provider.
+2. On it: `git clone` this repo, `cd` into it, `cp .env.example .env` and fill
+   in `.env` — Angel credentials, `ALERT_UNIVERSE`, and a strong
+   `DASHBOARD_PASSWORD`.
+3. `bash deploy/setup.sh`
+4. Open port 8501 in the provider's firewall, then visit
+   `http://<server-ip>:8501`.
+
+Both programs restart by themselves after a crash or reboot. Worker log:
+`journalctl -u scanner-worker -f`. A scan takes about 1 second per share, so
+keep `ALERT_UNIVERSE` to ~250 shares or fewer for alerts within one candle.
+
 ## Test
 ```
 .venv\Scripts\python -m pytest -v

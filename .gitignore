@@ -19,3 +19,6 @@ instruments_cache.json
 # OS
 Thumbs.db
 .DS_Store
+
+# Alert database written by the background worker
+data/

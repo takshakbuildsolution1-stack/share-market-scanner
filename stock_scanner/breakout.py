@@ -53,6 +53,8 @@ class BreakoutResult:
     condition_states: dict = field(default_factory=dict)
     condition_hits: dict = field(default_factory=dict)
     day_candles: int = 0
+    # Per signal candle: {timestamp: {"price", "vwap", "adx", "volume_ratio"}}.
+    signal_details: dict = field(default_factory=dict)
 
 
 def evaluate_breakout(symbol: str, df_5m: pd.DataFrame, day,
@@ -119,4 +121,9 @@ def evaluate_breakout(symbol: str, df_5m: pd.DataFrame, day,
         condition_states={k: bool(conds.loc[at, k]) for k in BREAKOUT_CONDITIONS},
         condition_hits={k: int(conds[k].sum()) for k in BREAKOUT_CONDITIONS},
         day_candles=int(len(conds)),
+        signal_details={ts: {"price": float(close.loc[ts]),
+                             "vwap": float(vwap_s.loc[ts]),
+                             "adx": float(adx_s.loc[ts]),
+                             "volume_ratio": float(vol_ratio.loc[ts])}
+                        for ts in signals},
     )

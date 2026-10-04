@@ -6,6 +6,6 @@ websocket-client>=1.6
 pyotp>=2.9
 python-dotenv>=1.0
 rich>=13.0
-streamlit>=1.30
+streamlit>=1.37  # st.fragment(run_every=...) for the Notifications tab
 requests>=2.31
 pytest>=8.0
