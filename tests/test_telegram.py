@@ -57,7 +57,19 @@ def test_from_env_is_off_unless_both_set(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "T")
     assert TelegramNotifier.from_env() is None
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
-    assert TelegramNotifier.from_env().chat_id == "42"
+    assert TelegramNotifier.from_env().chat_ids == ["42"]
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42, -1001234 ,")
+    assert TelegramNotifier.from_env().chat_ids == ["42", "-1001234"]
+
+
+def test_send_goes_to_every_chat_and_survives_one_failing():
+    calls = []
+
+    def post(url, json, timeout):
+        calls.append(json["chat_id"])
+        return FakeResp(403 if json["chat_id"] == "bad" else 200)
+    assert TelegramNotifier("T", ["42", "bad", "-100"], post=post).send("hi")
+    assert calls == ["42", "bad", "-100"]
 
 
 def _fetcher(*a, **k):

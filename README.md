@@ -113,6 +113,12 @@ reach your phone even when the dashboard is closed.
 4. Add `TELEGRAM_CHAT_ID=<id>` to `.env` and run the same command again; a
    test message arrives. Restart the worker to switch alerts on.
 
+To alert more people, either add the bot to a Telegram **group** (or as an
+admin of a **channel**), or have each person press Start in the bot. Run
+`python -m stock_scanner.telegram` again: it lists every chat it can see with
+its id. Put all the ids in `TELEGRAM_CHAT_ID`, separated by commas
+(e.g. `TELEGRAM_CHAT_ID=8594058821,-1001234567890`), and restart the worker.
+
 Only signals from the last 10 minutes are sent, so a worker restart mid-day
 doesn't resend the morning's alerts (they still appear in the Notifications
 tab).
