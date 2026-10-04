@@ -59,6 +59,17 @@ write_service scanner-worker "Breakout alert worker" \
 write_service scanner-dashboard "Stock scanner dashboard" \
     "$REPO/.venv/bin/streamlit run $REPO/streamlit_app.py --server.port 8501 --server.headless true"
 
+# Oracle Cloud's Ubuntu images block every inbound port but SSH inside the
+# server itself (iptables REJECT rule). Open the dashboard port and keep it
+# open across reboots. A no-op on providers without that rule.
+if sudo iptables -C INPUT -j REJECT --reject-with icmp-host-prohibited 2>/dev/null \
+        && ! sudo iptables -C INPUT -p tcp --dport 8501 -j ACCEPT 2>/dev/null; then
+    sudo iptables -I INPUT 1 -p tcp --dport 8501 -j ACCEPT
+    if command -v netfilter-persistent >/dev/null; then
+        sudo netfilter-persistent save
+    fi
+fi
+
 sudo systemctl daemon-reload
 sudo systemctl enable --now scanner-worker scanner-dashboard
 
