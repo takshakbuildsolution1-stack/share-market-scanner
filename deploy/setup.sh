@@ -18,6 +18,16 @@ if ! grep -q '^DASHBOARD_PASSWORD=.\+' "$REPO/.env"; then
     exit 1
 fi
 
+# Small (1 GB) servers: add 2 GB swap so loading the instrument list in both
+# programs at once can't run the machine out of memory.
+if [ "$(swapon --show | wc -l)" -eq 0 ]; then
+    sudo fallocate -l 2G /swapfile
+    sudo chmod 600 /swapfile
+    sudo mkswap /swapfile
+    sudo swapon /swapfile
+    echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+fi
+
 sudo apt-get update -y
 sudo apt-get install -y python3-venv python3-pip
 
