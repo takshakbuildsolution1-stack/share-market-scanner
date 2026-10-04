@@ -11,6 +11,7 @@ _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)
 from stock_scanner.strategy import (
     ConditionConfig, ALL_CONDITIONS, live_condition_states,
 )
+from stock_scanner.breakout import BreakoutConfig, BREAKOUT_CONDITIONS
 
 # ---------------------------------------------------------------------------
 # Condition reporting: names, plain-English rules and pass/fail marks so the
@@ -195,6 +196,79 @@ def range_matches_to_rows(matches, enabled=None) -> list[dict]:
     return rows
 
 
+# ---------------------------------------------------------------------------
+# Bullish breakout tab
+# ---------------------------------------------------------------------------
+BREAKOUT_LABELS = {
+    "pdh": "Above PDH",
+    "first_candle": "Above 1st candle high",
+    "ema": "EMA 10>20>50",
+    "adx": "ADX strong",
+    "vwap": "Above VWAP",
+    "volume": "Volume spike",
+}
+
+
+def breakout_rules(config) -> dict:
+    """Each breakout condition in plain English, with the live numbers in it."""
+    return {
+        "pdh": "5-minute close is above the previous day's high",
+        "first_candle": "5-minute close is above the high of today's first "
+                        "5-minute candle (09:15)",
+        "ema": f"EMA{config.ema_fast} > EMA{config.ema_mid} > "
+               f"EMA{config.ema_slow} on 5-minute candles",
+        "adx": f"ADX({config.adx_period}) is above {float(config.adx_level):g}",
+        "vwap": "5-minute close is above today's VWAP",
+        "volume": f"candle volume is at least {float(config.volume_mult):g}x the "
+                  f"average of the previous {config.volume_avg_period} candles",
+    }
+
+
+def breakout_rows(results) -> list[dict]:
+    rows = []
+    for r in results:
+        row = {
+            "Symbol": r.symbol,
+            "Signal": mark(r.matched),
+            "Live now": "🔔" if r.signal_on_latest else "",
+            "First signal": r.signals[0].strftime("%H:%M") if r.signals else UNKNOWN_MARK,
+            "Last signal": r.signals[-1].strftime("%H:%M") if r.signals else UNKNOWN_MARK,
+            "# signals": len(r.signals),
+            "Price": round(r.price, 2),
+            "PDH": round(r.pdh, 2),
+            "1st candle high": round(r.first_high, 2),
+            "VWAP": round(r.vwap, 2),
+            "ADX": round(r.adx, 1),
+            "Volume x avg": round(r.volume_ratio, 2),
+        }
+        row.update({BREAKOUT_LABELS[k]: mark(r.condition_states.get(k))
+                    for k in BREAKOUT_CONDITIONS})
+        rows.append(row)
+    return rows
+
+
+def breakout_blockers(results) -> list[dict]:
+    """How many non-breakout shares each condition was failing for."""
+    misses = [r for r in results if not r.matched]
+    counts = {BREAKOUT_LABELS[k]: sum(1 for r in misses
+                                      if r.condition_states.get(k) is False)
+              for k in BREAKOUT_CONDITIONS}
+    return [{"Condition": label, "Blocked": n}
+            for label, n in sorted(counts.items(), key=lambda kv: -kv[1]) if n]
+
+
+def new_breakout_alerts(results, seen) -> list:
+    """Signals not alerted on before. `seen` (a set of (symbol, time)) is
+    updated in place so each signal candle alerts exactly once."""
+    fresh = []
+    for r in results:
+        for ts in r.signals:
+            if (r.symbol, ts) not in seen:
+                seen.add((r.symbol, ts))
+                fresh.append((r.symbol, ts, r))
+    return fresh
+
+
 def _load_secrets_into_env() -> None:
     """Bridge Streamlit Cloud 'Secrets' into env vars for Settings.from_env().
 
@@ -224,7 +298,7 @@ def run():  # pragma: no cover - Streamlit entrypoint
     from stock_scanner.config import Settings, load_universe
     from stock_scanner.data import make_cached_fetcher
     from stock_scanner.instruments import InstrumentMaster
-    from stock_scanner.scanner import scan, scan_range
+    from stock_scanner.scanner import scan, scan_range, scan_breakout
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
@@ -293,7 +367,7 @@ def run():  # pragma: no cover - Streamlit entrypoint
                 st.session_state.smart = login(settings)
                 st.session_state.instruments = InstrumentMaster.load()
 
-    live_tab, hist_tab = st.tabs(["Live", "Historical"])
+    live_tab, hist_tab, bo_tab = st.tabs(["Live", "Historical", "Bullish Breakout"])
 
     # ---- Live tab -----------------------------------------------------------
     with live_tab:
@@ -447,6 +521,113 @@ def run():  # pragma: no cover - Streamlit entrypoint
                     with st.expander(f"All {chosen.hit_count} matching candle(s)"):
                         st.write([t.strftime("%d %b %H:%M")
                                   for t in chosen.timestamps])
+
+    # ---- Bullish breakout tab ----------------------------------------------
+    with bo_tab:
+        st.caption("Alerts for shares where ALL six breakout conditions hold on "
+                   "the same 5-minute candle. Uses the companies picked in the "
+                   "sidebar (the sidebar 'Conditions' box does not apply here).")
+        today = datetime.now(IST).date()
+        c1, c2, c3, c4 = st.columns(4)
+        bo_day = c1.date_input("Trading day", value=today, max_value=today,
+                               key="bo_day")
+        adx_level = c2.number_input("ADX above", min_value=1, max_value=99,
+                                    value=25, key="bo_adx")
+        vol_mult = c3.number_input("Volume x average", min_value=1.0,
+                                   max_value=10.0, value=1.5, step=0.1,
+                                   key="bo_vol")
+        vol_period = c4.number_input("Average of last N candles", min_value=2,
+                                     max_value=100, value=20, key="bo_volp")
+        bo_cfg = BreakoutConfig(adx_level=float(adx_level),
+                                volume_mult=float(vol_mult),
+                                volume_avg_period=int(vol_period))
+        with st.expander("What each condition means"):
+            st.dataframe(
+                pd.DataFrame([{"Condition": BREAKOUT_LABELS[k], "What it means": v}
+                              for k, v in breakout_rules(bo_cfg).items()]),
+                use_container_width=True, hide_index=True)
+
+        bo_auto = False
+        if bo_day == today and market_open():
+            a1, a2 = st.columns(2)
+            bo_auto = a1.checkbox("Auto-refresh & alert while market is open",
+                                  value=False, key="bo_auto")
+            bo_every = a2.number_input("Refresh (sec)", min_value=60, value=300,
+                                       step=30, key="bo_every")
+            st.caption("Today's newest 5-minute candle may still be forming, so "
+                       "its volume can be partial until it closes.")
+
+        if bo_auto or st.button("Scan for breakouts", type="primary"):
+            if not picked:
+                st.warning("Pick at least one company in the sidebar.")
+            else:
+                ensure_session()
+                # Past days never change, so cache them; today must be re-fetched.
+                kwargs = {}
+                if bo_day < today:
+                    kwargs["fetcher"] = make_cached_fetcher(
+                        st.session_state.setdefault("candle_cache", {}))
+                bar = st.progress(0.0, text="Starting…")
+
+                def bo_progress(i, total):
+                    bar.progress(i / total, text=f"Scanning {i}/{total}…")
+
+                bo_stats = {}
+                bo_results = scan_breakout(
+                    picked, st.session_state.smart, st.session_state.instruments,
+                    day=bo_day, config=bo_cfg, progress_cb=bo_progress,
+                    stats=bo_stats, **kwargs)
+                bar.empty()
+                st.session_state.bo_results = bo_results
+                skipped_note = (f" · {bo_stats['skipped']} skipped"
+                                if bo_stats.get("skipped") else "")
+                st.session_state.bo_summary = (
+                    f"{bo_stats.get('matched', 0)} share(s) gave a breakout "
+                    f"signal of {len(picked)} scanned{skipped_note} · "
+                    f"{bo_day:%d %b %Y} · as of {datetime.now(IST):%H:%M} IST")
+
+                # Alert once per new signal candle, tracked per trading day.
+                seen = st.session_state.setdefault("bo_seen", {}).setdefault(
+                    bo_day, set())
+                for sym, ts, r in new_breakout_alerts(bo_results, seen):
+                    st.toast(f"🔔 {sym} bullish breakout at {ts:%H:%M} — "
+                             f"₹{r.price:,.2f}, ADX {r.adx:.0f}, "
+                             f"vol {r.volume_ratio:.1f}x")
+
+        if st.session_state.get("bo_results") is not None:
+            bo_results = st.session_state.bo_results
+            hits = [r for r in bo_results if r.matched]
+            misses = [r for r in bo_results if not r.matched]
+            live_now = [r.symbol for r in hits if r.signal_on_latest]
+            st.caption(st.session_state.get("bo_summary", ""))
+            if live_now:
+                st.success("🔔 **Breakout on the latest candle:** "
+                           + ", ".join(live_now))
+            if not hits:
+                st.info("No share met all six breakout conditions on that day.")
+            else:
+                st.markdown("### Eligible shares")
+                df = pd.DataFrame(breakout_rows(hits))
+                st.dataframe(df, use_container_width=True, hide_index=True)
+                st.download_button("Download CSV", df.to_csv(index=False),
+                                   file_name="breakout_alerts.csv",
+                                   mime="text/csv")
+                st.caption("Numbers are taken at each share's last signal "
+                           "candle. 🔔 Live now = the newest candle is a signal.")
+            if misses:
+                with st.expander(f"{len(misses)} share(s) did NOT break out — "
+                                 "see why (measured on the latest candle)"):
+                    blockers = breakout_blockers(bo_results)
+                    if blockers:
+                        st.markdown("**Conditions that blocked the most shares**")
+                        st.dataframe(pd.DataFrame(blockers),
+                                     use_container_width=True, hide_index=True)
+                    st.dataframe(pd.DataFrame(breakout_rows(misses)),
+                                 use_container_width=True, hide_index=True)
+
+        if bo_auto:
+            time.sleep(bo_every)
+            st.rerun()
 
 
 if __name__ == "__main__":
